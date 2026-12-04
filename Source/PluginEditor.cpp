@@ -4,14 +4,17 @@ namespace
 {
 namespace Colours
 {
-    const juce::Colour enclosureTop    { 0xff2f4a3c };   // deep green powder coat
-    const juce::Colour enclosureBottom { 0xff1e3128 };
-    const juce::Colour ink             { 0xfff1e6c8 };   // cream print
-    const juce::Colour inkDim          { 0xffb9ad8e };
+    // Black and white: a white enclosure with black print, black knobs, and
+    // black boxes with white text for readouts, menus and tooltips.
+    const juce::Colour enclosureTop    { 0xfffafafa };   // white powder coat
+    const juce::Colour enclosureBottom { 0xffe9e9e9 };
+    const juce::Colour ink             { 0xff111111 };   // black print
+    const juce::Colour inkDim          { 0xff6e6e6e };
     const juce::Colour knob            { 0xff141414 };
-    const juce::Colour chrome          { 0xffd9dde0 };
-    const juce::Colour ledRed          { 0xffff3b2f };
-    const juce::Colour panel           { 0xff15241d };
+    const juce::Colour chrome          { 0xffdedede };
+    const juce::Colour chromeDark      { 0xff6a6a6a };
+    const juce::Colour panel           { 0xff111111 };   // black boxes
+    const juce::Colour panelText       { 0xfff5f5f5 };
 }
 
 constexpr int kWidth  = 900;
@@ -53,7 +56,7 @@ void drawLabel (juce::Graphics& g, const juce::String& text, juce::Point<int> ce
 void drawScrew (juce::Graphics& g, juce::Point<float> c)
 {
     const float r = 7.0f;
-    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - r, c.y - r, juce::Colour (0xff6d7275), c.x + r, c.y + r, false));
+    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - r, c.y - r, Colours::chromeDark, c.x + r, c.y + r, false));
     g.fillEllipse (c.x - r, c.y - r, 2 * r, 2 * r);
     g.setColour (juce::Colours::black.withAlpha (0.55f));
     g.drawLine (c.x - r * 0.7f, c.y - r * 0.7f, c.x + r * 0.7f, c.y + r * 0.7f, 1.6f);
@@ -65,16 +68,16 @@ void drawScrew (juce::Graphics& g, juce::Point<float> c)
 PedalLookAndFeel::PedalLookAndFeel()
 {
     setColour (juce::BubbleComponent::backgroundColourId, Colours::panel);
-    setColour (juce::BubbleComponent::outlineColourId, Colours::inkDim);
+    setColour (juce::BubbleComponent::outlineColourId, Colours::panel);
     setColour (juce::TooltipWindow::backgroundColourId, Colours::panel);
-    setColour (juce::TooltipWindow::textColourId, Colours::ink);
-    setColour (juce::TooltipWindow::outlineColourId, Colours::inkDim);
-    setColour (juce::ComboBox::textColourId, Colours::ink);
-    setColour (juce::ComboBox::arrowColourId, Colours::ink);
+    setColour (juce::TooltipWindow::textColourId, Colours::panelText);
+    setColour (juce::TooltipWindow::outlineColourId, Colours::panel);
+    setColour (juce::ComboBox::textColourId, Colours::panelText);
+    setColour (juce::ComboBox::arrowColourId, Colours::panelText);
     setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
-    setColour (juce::PopupMenu::textColourId, Colours::ink);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, Colours::enclosureTop.brighter (0.3f));
-    setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+    setColour (juce::PopupMenu::textColourId, Colours::panelText);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colours::white);
+    setColour (juce::PopupMenu::highlightedTextColourId, Colours::panel);
     setColour (juce::Slider::textBoxTextColourId, Colours::ink);
 }
 
@@ -132,14 +135,14 @@ void PedalLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w,
     // An expression-pedal treadle seen from above: a slot with a cream travel bar.
     const auto r = juce::Rectangle<int> (x, y, w, h).toFloat();
     const auto track = r.withSizeKeepingCentre (r.getWidth(), 8.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.setColour (juce::Colours::black.withAlpha (0.12f));
     g.fillRoundedRectangle (track, 4.0f);
-    g.setColour (Colours::ink.withAlpha (0.8f));
+    g.setColour (Colours::ink);
     g.fillRoundedRectangle (track.withRight (pos).reduced (1.5f), 3.0f);
 
     const auto thumb = juce::Rectangle<float> (14.0f, 24.0f).withCentre ({ pos, r.getCentreY() });
     g.setGradientFill (juce::ColourGradient (Colours::chrome, thumb.getX(), thumb.getY(),
-                                             juce::Colour (0xff7a7f83), thumb.getRight(), thumb.getBottom(), false));
+                                             Colours::chromeDark, thumb.getRight(), thumb.getBottom(), false));
     g.fillRoundedRectangle (thumb, 3.0f);
     g.setColour (juce::Colours::black.withAlpha (0.5f));
     g.drawRoundedRectangle (thumb, 3.0f, 1.0f);
@@ -148,15 +151,13 @@ void PedalLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w,
 void PedalLookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&)
 {
     const auto r = juce::Rectangle<int> (w, h).toFloat().reduced (0.5f);
-    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.setColour (Colours::panel);
     g.fillRoundedRectangle (r, 4.0f);
-    g.setColour (Colours::inkDim);
-    g.drawRoundedRectangle (r, 4.0f, 1.0f);
 
     juce::Path arrow;
     const float ax = (float) w - 14.0f, ay = (float) h * 0.5f;
     arrow.addTriangle (ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
-    g.setColour (Colours::ink);
+    g.setColour (Colours::panelText);
     g.fillPath (arrow);
 }
 
@@ -177,12 +178,12 @@ void ToggleSwitch::paintButton (juce::Graphics& g, bool highlighted, bool)
     // Hex nut.
     juce::Path nut;
     nut.addPolygon (c, 6, 15.0f, juce::MathConstants<float>::pi / 6.0f);
-    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - 15, c.y - 15, juce::Colour (0xff60666a), c.x + 15, c.y + 15, false));
+    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - 15, c.y - 15, Colours::chromeDark, c.x + 15, c.y + 15, false));
     g.fillPath (nut);
     g.setColour (juce::Colours::black.withAlpha (0.5f));
     g.strokePath (nut, juce::PathStrokeType (1.0f));
 
-    g.setColour (juce::Colour (0xff2a2d2f));
+    g.setColour (juce::Colour (0xff2a2a2a));
     g.fillEllipse (c.x - 7, c.y - 7, 14, 14);
 
     // The bat leans towards the selected side (left = off, right = on).
@@ -194,13 +195,13 @@ void ToggleSwitch::paintButton (juce::Graphics& g, bool highlighted, bool)
     g.setColour (juce::Colours::black.withAlpha (0.35f));
     g.strokePath (bat, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
                   juce::AffineTransform::translation (2.0f, 3.0f));
-    g.setGradientFill (juce::ColourGradient (juce::Colours::white, tip.x, tip.y - 4, juce::Colour (0xff8a9094), c.x, c.y + 4, false));
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white, tip.x, tip.y - 4, juce::Colour (0xff8c8c8c), c.x, c.y + 4, false));
     g.strokePath (bat, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.fillEllipse (tip.x - 4.5f, tip.y - 4.5f, 9.0f, 9.0f);
 
     if (highlighted)
     {
-        g.setColour (Colours::ink.withAlpha (0.15f));
+        g.setColour (Colours::ink.withAlpha (0.25f));
         g.drawEllipse (getLocalBounds().toFloat().reduced (2.0f), 1.0f);
     }
 }
@@ -215,7 +216,7 @@ void FootSwitch::paintButton (juce::Graphics& g, bool highlighted, bool down)
     g.fillEllipse (b.translated (2.0f, 4.0f));
 
     // Threaded collar and nut.
-    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - r, c.y - r, juce::Colour (0xff5a5f63), c.x + r, c.y + r, false));
+    g.setGradientFill (juce::ColourGradient (Colours::chrome, c.x - r, c.y - r, Colours::chromeDark, c.x + r, c.y + r, false));
     g.fillEllipse (b);
     g.setColour (juce::Colours::black.withAlpha (0.25f));
     for (int i = 0; i < 3; ++i)
@@ -223,7 +224,7 @@ void FootSwitch::paintButton (juce::Graphics& g, bool highlighted, bool down)
 
     // Plunger.
     const float pr = r * (down ? 0.40f : 0.44f);
-    g.setGradientFill (juce::ColourGradient (juce::Colours::white, c.x - pr, c.y - pr, juce::Colour (0xff7d8286), c.x + pr, c.y + pr, true));
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white, c.x - pr, c.y - pr, juce::Colour (0xff808080), c.x + pr, c.y + pr, true));
     g.fillEllipse (c.x - pr, c.y - pr, pr * 2, pr * 2);
     g.setColour (juce::Colours::black.withAlpha (0.4f));
     g.drawEllipse (c.x - pr, c.y - pr, pr * 2, pr * 2, 1.0f);
@@ -371,16 +372,16 @@ void RandyGoatEditor::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
 
-    g.fillAll (juce::Colour (0xff0d0f0e));
+    g.fillAll (juce::Colours::black);
 
     // Enclosure.
     const auto box = bounds.reduced (10.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.setColour (juce::Colours::white.withAlpha (0.08f));
     g.fillRoundedRectangle (box.translated (0.0f, 4.0f), 22.0f);
     g.setGradientFill (juce::ColourGradient (Colours::enclosureTop, box.getX(), box.getY(),
                                              Colours::enclosureBottom, box.getRight(), box.getBottom(), false));
     g.fillRoundedRectangle (box, 22.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.08f));
+    g.setColour (juce::Colours::black.withAlpha (0.25f));
     g.drawRoundedRectangle (box.reduced (1.0f), 21.0f, 1.5f);
 
     for (auto p : { juce::Point<float> (box.getX() + 22, box.getY() + 22), juce::Point<float> (box.getRight() - 22, box.getY() + 22),
@@ -389,9 +390,9 @@ void RandyGoatEditor::paint (juce::Graphics& g)
 
     // Top strip: CV / EXP on the left, the stereo controls on the right.
     const auto strip = juce::Rectangle<float> (40.0f, 30.0f, (float) kWidth - 80.0f, 84.0f);
-    g.setColour (Colours::panel.withAlpha (0.7f));
+    g.setColour (juce::Colours::black.withAlpha (0.035f));
     g.fillRoundedRectangle (strip, 8.0f);
-    g.setColour (Colours::inkDim.withAlpha (0.5f));
+    g.setColour (Colours::ink.withAlpha (0.6f));
     g.drawRoundedRectangle (strip, 8.0f, 1.0f);
     g.drawVerticalLine (488, strip.getY() + 10.0f, strip.getBottom() - 10.0f);
 
@@ -416,9 +417,9 @@ void RandyGoatEditor::paint (juce::Graphics& g)
     for (int ch = 0; ch < 2; ++ch)
     {
         const auto panel = kPanels[ch].toFloat();
-        g.setColour (juce::Colours::black.withAlpha (0.16f));
+        g.setColour (juce::Colours::black.withAlpha (0.035f));
         g.fillRoundedRectangle (panel, 12.0f);
-        g.setColour (Colours::inkDim.withAlpha (0.35f));
+        g.setColour (Colours::ink.withAlpha (0.6f));
         g.drawRoundedRectangle (panel, 12.0f, 1.0f);
 
         g.setColour (Colours::ink);
@@ -441,9 +442,9 @@ void RandyGoatEditor::paint (juce::Graphics& g)
 
         // Oscillator readout.
         const auto readoutBox = juce::Rectangle<float> (112.0f, 24.0f).withCentre (inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 42)).toFloat());
-        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.setColour (Colours::panel);
         g.fillRoundedRectangle (readoutBox, 5.0f);
-        g.setColour (juce::Colour (0xffffb347));
+        g.setColour (Colours::panelText);
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::bold)));
         g.drawText (sides[ch].readout, readoutBox, juce::Justification::centred);
 
@@ -452,23 +453,32 @@ void RandyGoatEditor::paint (juce::Graphics& g)
             juce::String note = linked && locked ? "LINKED + LOCKED TO L" : linked ? "LINKED TO L" : "LOCKED TO L";
             if (locked)
                 note << "  " << juce::roundToInt (phase.getValue()) << juce::String::fromUTF8 ("\xc2\xb0");
-            drawLabel (g, note, inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 72)), 10.0f, Colours::ledRed.brighter (0.4f));
+            drawLabel (g, note, inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 72)), 10.0f, Colours::ink);
         }
     }
 
-    // LED.
+    // LED: on = lit (black lens, white glint, soft halo); off = an empty bezel.
     const auto led = kLedPos.toFloat();
     if (ledOn)
     {
-        g.setGradientFill (juce::ColourGradient (Colours::ledRed.withAlpha (0.55f), led.x, led.y,
-                                                 Colours::ledRed.withAlpha (0.0f), led.x + 26.0f, led.y, true));
-        g.fillEllipse (led.x - 26.0f, led.y - 26.0f, 52.0f, 52.0f);
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.28f), led.x, led.y,
+                                                 juce::Colours::black.withAlpha (0.0f), led.x + 24.0f, led.y, true));
+        g.fillEllipse (led.x - 24.0f, led.y - 24.0f, 48.0f, 48.0f);
     }
-    g.setColour (juce::Colour (0xff8a8f92));
+    g.setGradientFill (juce::ColourGradient (Colours::chrome, led.x - 10.0f, led.y - 10.0f, Colours::chromeDark, led.x + 10.0f, led.y + 10.0f, false));
     g.fillEllipse (led.x - 10.0f, led.y - 10.0f, 20.0f, 20.0f);
-    g.setGradientFill (juce::ColourGradient (ledOn ? juce::Colour (0xffffc2b8) : juce::Colour (0xff5a1a16), led.x - 3.0f, led.y - 3.0f,
-                                             ledOn ? Colours::ledRed : juce::Colour (0xff2a0b09), led.x + 6.0f, led.y + 6.0f, true));
+    g.setColour (ledOn ? Colours::ink : juce::Colours::white);
     g.fillEllipse (led.x - 6.5f, led.y - 6.5f, 13.0f, 13.0f);
+    if (ledOn)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.fillEllipse (led.x - 3.5f, led.y - 3.5f, 3.5f, 3.5f);
+    }
+    else
+    {
+        g.setColour (Colours::ink.withAlpha (0.5f));
+        g.drawEllipse (led.x - 6.5f, led.y - 6.5f, 13.0f, 13.0f, 1.0f);
+    }
 
     // Name plate.
     g.setColour (Colours::ink);
