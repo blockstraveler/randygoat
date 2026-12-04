@@ -7,7 +7,8 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-14
+    # macos-latest tracks GitHub's current image (macos-14 has been retired).
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -54,8 +55,49 @@ jobs:
           $PV --strictness-level 10 --validate-in-process --skip-gui-tests "dist/RandyGoat Ring Mod.vst3"
           $PV --strictness-level 10 --validate-in-process --skip-gui-tests ~/Library/Audio/Plug-Ins/Components/"RandyGoat Ring Mod.component"
 
-      - name: Upload
+      - name: Package
+        run: |
+          mkdir -p release
+          ditto -c -k --keepParent dist release/RandyGoat-macOS-universal.zip
+          ditto -c -k --keepParent "dist/RandyGoat Ring Mod.component" release/RandyGoat-AU-macOS-universal.zip
+          ditto -c -k --keepParent "dist/RandyGoat Ring Mod.vst3" release/RandyGoat-VST3-macOS-universal.zip
+          ls -la release
+
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: RandyGoat-macOS-universal
           path: dist
+
+      - name: Upload release files for the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-zips
+          path: release
+
+  # Publishes the latest build of the main development branch as a GitHub Release
+  # ("latest-mac"), so the plug-ins can be downloaded without signing in.
+  publish:
+    needs: macos
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/fervent-babbage-qm1e53')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-zips
+          path: release
+
+      - name: Publish the "latest-mac" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest-mac --cleanup-tag --yes || true
+          gh release create latest-mac release/*.zip \
+            --target "$GITHUB_SHA" \
+            --title "RandyGoat Ring Mod - macOS (latest build)" \
+            --notes "Universal (Apple Silicon + Intel) AU, VST3 and Standalone, built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Passed the DSP and plug-in tests, auval and pluginval.
+
+          Install: unzip RandyGoat-macOS-universal.zip and run \`bash install-mac.sh\` (copies the plug-ins to ~/Library/Audio/Plug-Ins and clears the download quarantine). The builds are ad-hoc signed, not notarised."

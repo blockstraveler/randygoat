@@ -57,15 +57,20 @@ Values the spec sheet doesn't give (the LPF range, the drift amount, the exact b
 
 ## Getting the macOS build
 
-Every push runs [`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml) on a GitHub macOS runner. It builds universal (Apple Silicon + Intel) AU, VST3 and Standalone, runs the tests, `auval` and `pluginval`, and uploads **RandyGoat-macOS-universal** as a workflow artifact.
+**Download:** the [latest-mac release](https://github.com/blockstraveler/randygoat/releases/tag/latest-mac) has universal (Apple Silicon + Intel) builds:
 
-To install from that artifact, download and unzip it, then run:
+- `RandyGoat-macOS-universal.zip`: AU, VST3, Standalone app and `install-mac.sh`
+- `RandyGoat-AU-macOS-universal.zip` and `RandyGoat-VST3-macOS-universal.zip`: one format each
+
+Unzip `RandyGoat-macOS-universal.zip`, then run:
 
 ```bash
 bash install-mac.sh
 ```
 
 This copies the plug-ins to `~/Library/Audio/Plug-Ins/{Components,VST3}` and clears the download quarantine. The builds are ad-hoc signed, not notarised, which is fine for your own machine. To distribute them, sign with a Developer ID and notarise.
+
+Every push runs [`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml) on GitHub's macOS runner. It builds, runs the tests, `auval` and `pluginval`, then republishes the `latest-mac` release from the newest build of the development branch.
 
 ## Building it yourself
 
