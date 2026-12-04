@@ -18,10 +18,10 @@ namespace Colours
 }
 
 constexpr int kWidth  = 900;
-constexpr int kHeight = 660;
+constexpr int kHeight = 726;
 
 // The two pedal panels; control positions inside a panel are relative to its top-left.
-const juce::Rectangle<int> kPanels[2] { { 30, 128, 410, 400 }, { 460, 128, 410, 400 } };
+const juce::Rectangle<int> kPanels[2] { { 30, 194, 410, 400 }, { 460, 194, 410, 400 } };
 const juce::Point<int> kVolumePos { 62, 76 };
 const juce::Point<int> kMixPos    { 62, 196 };
 const juce::Point<int> kLpfPos    { 62, 316 };
@@ -31,12 +31,23 @@ const juce::Point<int> kRangePos  { 340, 300 };
 constexpr int kSmallKnob = 74;
 constexpr int kBigKnob   = 150;
 
-// Top strip (CV / EXP and stereo controls) and the footer.
-const juce::Point<int> kLinkPos  { 568, 76 };
-const juce::Point<int> kSyncPos  { 712, 76 };
-const juce::Point<int> kPhasePos { 818, 70 };
-const juce::Point<int> kLedPos   { 560, 592 };
-const juce::Point<int> kFootPos  { 790, 590 };
+// Top strip (the CV jack and its switches; the stereo controls) and the footer.
+const juce::Rectangle<float> kStrip { 40.0f, 30.0f, 820.0f, 150.0f };
+const juce::Rectangle<int> kDipBox { 54, 98, 196, 72 };
+constexpr int kDipPitch = 30;
+const juce::Point<int> kLinkPos  { 568, 112 };
+const juce::Point<int> kSyncPos  { 712, 112 };
+const juce::Point<int> kPhasePos { 818, 106 };
+const juce::Point<int> kLedPos   { 560, 658 };
+const juce::Point<int> kFootPos  { 790, 656 };
+
+juce::Rectangle<int> dipBounds (int i)
+{
+    const int x = kDipBox.getX() + 14 + i * kDipPitch + (i >= 3 ? 6 : 0);
+    return { x, kDipBox.getY() + 18, 20, 34 };
+}
+
+const char* const kDipFunctions[] = { "CVO", "CVF", "OSC", "CVO", "CVF", "REF" };
 
 juce::Point<int> inPanel (int side, juce::Point<int> p) { return kPanels[side].getPosition() + p; }
 
@@ -132,7 +143,7 @@ void PedalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
 void PedalLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
                                          juce::Slider::SliderStyle, juce::Slider&)
 {
-    // An expression-pedal treadle seen from above: a slot with a cream travel bar.
+    // An expression-pedal treadle seen from above: a slot with a travel bar.
     const auto r = juce::Rectangle<int> (x, y, w, h).toFloat();
     const auto track = r.withSizeKeepingCentre (r.getWidth(), 8.0f);
     g.setColour (juce::Colours::black.withAlpha (0.12f));
@@ -206,6 +217,25 @@ void ToggleSwitch::paintButton (juce::Graphics& g, bool highlighted, bool)
     }
 }
 
+void DipSwitch::paintButton (juce::Graphics& g, bool highlighted, bool)
+{
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff3a3a3a));
+    g.fillRoundedRectangle (r, 2.0f);
+
+    // The tab sits at the top when ON.
+    const auto tab = r.reduced (3.0f).withHeight (r.getHeight() * 0.45f)
+                         .withY (getToggleState() ? r.getY() + 3.0f : r.getBottom() - 3.0f - r.getHeight() * 0.45f);
+    g.setColour (juce::Colours::white);
+    g.fillRoundedRectangle (tab, 1.5f);
+
+    if (highlighted)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 2.0f, 1.0f);
+    }
+}
+
 void FootSwitch::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto b = getLocalBounds().toFloat().reduced (4.0f);
@@ -267,12 +297,42 @@ RandyGoatEditor::RandyGoatEditor (RandyGoatProcessor& p)
     expression.setSliderStyle (juce::Slider::LinearHorizontal);
     expression.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     expression.setPopupDisplayEnabled (true, true, this);
-    expression.setTooltip ("Expression pedal on the CV jack, for both sides: heel = knob setting, toe = top of the range.");
+    expression.setTooltip ("The expression pedal's position (when one is plugged into the CV jack). Its voltage is "
+                           "added to the knob the switches route it to: heel adds nothing, toe adds a full sweep.");
     addAndMakeVisible (expression);
 
-    expTarget.addItemList ({ "OFF", "FREQ", "LPF", "FREQ + LPF" }, 1);
-    expTarget.setTooltip ("What the expression pedal sweeps (the internal micro-switches).");
-    addAndMakeVisible (expTarget);
+    jackBox.addItemList ({ "NOTHING", "EXP PEDAL", "CV: TIP + RING", "CV: RING", "CV: TIP", "TIP-RING JUMPER" }, 1);
+    jackBox.setTooltip ("What is plugged into the CV jack. CV comes in on the sidechain (left = tip, right = ring; "
+                        "1.0 = 5 V). What is on the tip and ring goes out on the optional CV Out bus.");
+    addAndMakeVisible (jackBox);
+
+    for (const auto& prog : jackPrograms())
+        programBox.addItem (juce::String (prog.name).toUpperCase(), programBox.getNumItems() + 1);
+    programBox.addItem ("CUSTOM", 100);
+    programBox.setItemEnabled (100, false);
+    programBox.setTooltip ("Example switch programs from the Programmer's Reference Manual. Choosing one sets the "
+                           "six switches and the CV JACK.");
+    programBox.onChange = [this]
+    {
+        const int id = programBox.getSelectedId();
+        if (id >= 1 && id <= (int) jackPrograms().size())
+            applyProgram (id - 1);
+    };
+    addAndMakeVisible (programBox);
+
+    const char* dipTips[] = {
+        "Switch 1: tip to CVO (oscillator frequency in).",
+        "Switch 2: tip to CVF (filter frequency in).",
+        "Switch 3: tip to OSC (oscillator out, which is also the multiplier's carrier in: "
+            "a strong signal here replaces the oscillator).",
+        "Switch 4: ring to CVO (oscillator frequency in).",
+        "Switch 5: ring to CVF (filter frequency in).",
+        "Switch 6: ring to REF (+5 V; powers an expression pedal)." };
+    for (int i = 0; i < rg::numDips; ++i)
+    {
+        dips[i].setTooltip (dipTips[i]);
+        addAndMakeVisible (dips[i]);
+    }
 
     linkSwitch.setTooltip ("SPLIT: each side has its own controls. LINK: the right side uses the left side's controls.");
     syncSwitch.setTooltip ("FREE: two independent oscillators that drift and beat against each other. "
@@ -291,7 +351,9 @@ RandyGoatEditor::RandyGoatEditor (RandyGoatProcessor& p)
     linkAtt      = std::make_unique<ButtonAttachment> (s, ParamIDs::link, linkSwitch);
     syncAtt      = std::make_unique<ButtonAttachment> (s, ParamIDs::sync, syncSwitch);
     bypassAtt    = std::make_unique<ButtonAttachment> (s, ParamIDs::bypass, footSwitch);
-    expTargetAtt = std::make_unique<ComboAttachment> (s, ParamIDs::expDest, expTarget);
+    jackAtt      = std::make_unique<ComboAttachment> (s, ParamIDs::jack, jackBox);
+    for (int i = 0; i < rg::numDips; ++i)
+        dipAtts[i] = std::make_unique<ButtonAttachment> (s, ParamIDs::dip (i + 1), dips[i]);
 
     setSize (kWidth, kHeight);
     updateEnablement();
@@ -316,8 +378,45 @@ void RandyGoatEditor::setupKnob (juce::Slider& s, const juce::String& tooltip)
     addAndMakeVisible (s);
 }
 
+void RandyGoatEditor::applyProgram (int index)
+{
+    const auto& prog = jackPrograms()[(size_t) index];
+    const auto set = [this] (const juce::String& id, float normalised)
+    {
+        if (auto* param = processor.apvts.getParameter (id))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (normalised);
+            param->endChangeGesture();
+        }
+    };
+    for (int i = 0; i < rg::numDips; ++i)
+        set (ParamIDs::dip (i + 1), prog.dip[i] ? 1.0f : 0.0f);
+    if (auto* jack = processor.apvts.getParameter (ParamIDs::jack))
+        set (ParamIDs::jack, jack->convertTo0to1 ((float) static_cast<int> (prog.plug)));
+}
+
+void RandyGoatEditor::showMatchingProgram()
+{
+    const int jack = juce::roundToInt (processor.apvts.getRawParameterValue (ParamIDs::jack)->load());
+    int match = 100;
+    for (size_t p = 0; p < jackPrograms().size(); ++p)
+    {
+        const auto& prog = jackPrograms()[p];
+        bool same = static_cast<int> (prog.plug) == jack;
+        for (int i = 0; i < rg::numDips && same; ++i)
+            same = prog.dip[i] == (processor.apvts.getRawParameterValue (ParamIDs::dip (i + 1))->load() >= 0.5f);
+        if (same) { match = (int) p + 1; break; }
+    }
+    if (programBox.getSelectedId() != match)
+        programBox.setSelectedId (match, juce::dontSendNotification);
+}
+
 void RandyGoatEditor::updateEnablement()
 {
+    expression.setEnabled (expActive);
+    expression.setAlpha (expActive ? 1.0f : 0.35f);
+
     // LINK: the right side's controls do nothing, so grey them out.
     // LOCK: the right FREQ and LO/HI do nothing (the left oscillator sets the rate).
     auto& r = sides[1];
@@ -350,6 +449,18 @@ void RandyGoatEditor::timerCallback()
         else                   text = juce::String (hz, 2) + " Hz";
         changed = changed || text != sides[ch].readout;
         sides[ch].readout = text;
+    }
+
+    showMatchingProgram();
+
+    const bool nowExp = jackBox.getSelectedItemIndex() == static_cast<int> (rg::JackPlug::expression);
+    const int nowCarrier = processor.displayCarrier.load();
+    if (nowExp != expActive || nowCarrier != carrierKind)
+    {
+        expActive = nowExp;
+        carrierKind = nowCarrier;
+        updateEnablement();
+        changed = true;
     }
 
     const bool on = ! footSwitch.getToggleState();
@@ -388,8 +499,8 @@ void RandyGoatEditor::paint (juce::Graphics& g)
                     juce::Point<float> (box.getX() + 22, box.getBottom() - 22), juce::Point<float> (box.getRight() - 22, box.getBottom() - 22) })
         drawScrew (g, p);
 
-    // Top strip: CV / EXP on the left, the stereo controls on the right.
-    const auto strip = juce::Rectangle<float> (40.0f, 30.0f, (float) kWidth - 80.0f, 84.0f);
+    // Top strip: the CV jack on the left, the stereo controls on the right.
+    const auto strip = kStrip;
     g.setColour (juce::Colours::black.withAlpha (0.035f));
     g.fillRoundedRectangle (strip, 8.0f);
     g.setColour (Colours::ink.withAlpha (0.6f));
@@ -397,13 +508,35 @@ void RandyGoatEditor::paint (juce::Graphics& g)
     g.drawVerticalLine (488, strip.getY() + 10.0f, strip.getBottom() - 10.0f);
 
     g.setColour (Colours::ink);
-    g.setFont (printFont (11.0f));
-    g.drawText ("CV / EXP", juce::Rectangle<float> (54.0f, 38.0f, 120.0f, 20.0f), juce::Justification::centredLeft);
+    g.setFont (printFont (9.0f));
+    g.drawText ("CV JACK", juce::Rectangle<float> (54.0f, 38.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("PROGRAM", juce::Rectangle<float> (268.0f, 38.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("SWITCHES", juce::Rectangle<float> (54.0f, 84.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("EXP PEDAL", juce::Rectangle<float> (272.0f, 98.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+
+    // The switch bank: a black DIP body, function above each switch, number below.
+    g.setColour (Colours::panel);
+    g.fillRoundedRectangle (kDipBox.toFloat(), 4.0f);
+    g.setFont (printFont (8.0f));
+    for (int i = 0; i < rg::numDips; ++i)
+    {
+        const auto sw = dipBounds (i);
+        g.setColour (Colours::panelText);
+        g.drawText (kDipFunctions[i], juce::Rectangle<int> (sw.getCentreX() - 15, kDipBox.getY() + 3, 30, 14), juce::Justification::centred);
+        g.drawText (juce::String (i + 1), juce::Rectangle<int> (sw.getCentreX() - 15, sw.getBottom() + 2, 30, 14), juce::Justification::centred);
+    }
+    g.setColour (Colours::panelText.withAlpha (0.5f));
+    g.drawVerticalLine ((dipBounds (2).getRight() + dipBounds (3).getX()) / 2, (float) kDipBox.getY() + 6.0f, (float) kDipBox.getBottom() - 6.0f);
     g.setColour (Colours::inkDim);
+    g.setFont (printFont (8.0f, false));
+    g.drawText ("TIP", juce::Rectangle<int> (dipBounds (0).getX(), kDipBox.getBottom() + 1, dipBounds (2).getRight() - dipBounds (0).getX(), 10), juce::Justification::centred);
+    g.drawText ("RING", juce::Rectangle<int> (dipBounds (3).getX(), kDipBox.getBottom() + 1, dipBounds (5).getRight() - dipBounds (3).getX(), 10), juce::Justification::centred);
+    g.drawText ("UP = ON", juce::Rectangle<int> (kDipBox.getRight() - 80, kDipBox.getY() - 14, 80, 12), juce::Justification::centredRight);
+
     g.setFont (printFont (9.0f, false));
-    g.drawText ("HEEL", juce::Rectangle<float> (60.0f, 94.0f, 60.0f, 14.0f), juce::Justification::centredLeft);
-    g.drawText ("TOE", juce::Rectangle<float> (242.0f, 94.0f, 60.0f, 14.0f), juce::Justification::centredRight);
-    g.drawText ("TARGET", juce::Rectangle<float> (322.0f, 42.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+    g.setColour (expActive ? Colours::inkDim : Colours::inkDim.withAlpha (0.4f));
+    g.drawText ("HEEL", juce::Rectangle<float> (276.0f, 146.0f, 60.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("TOE", juce::Rectangle<float> (414.0f, 146.0f, 60.0f, 14.0f), juce::Justification::centredRight);
 
     drawLabel (g, "CONTROLS", kLinkPos.translated (0, -28), 9.0f, Colours::inkDim);
     drawLabel (g, "SPLIT", kLinkPos.translated (-50, 0), 10.0f);
@@ -446,7 +579,11 @@ void RandyGoatEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (readoutBox, 5.0f);
         g.setColour (Colours::panelText);
         g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::bold)));
-        g.drawText (sides[ch].readout, readoutBox, juce::Justification::centred);
+        const auto carrier = static_cast<rg::CvJack::Carrier> (carrierKind);
+        const auto shown = carrier == rg::CvJack::Carrier::external ? juce::String ("EXT CARRIER")
+                         : carrier == rg::CvJack::Carrier::dc       ? juce::String ("LPF ONLY")
+                                                                    : sides[ch].readout;
+        g.drawText (shown, readoutBox, juce::Justification::centred);
 
         if (ch == 1 && (linked || locked))
         {
@@ -483,10 +620,10 @@ void RandyGoatEditor::paint (juce::Graphics& g)
     // Name plate.
     g.setColour (Colours::ink);
     g.setFont (printFont (26.0f));
-    g.drawText ("RANDYGOAT", juce::Rectangle<int> (44, 566, 300, 30), juce::Justification::centredLeft);
+    g.drawText ("RANDYGOAT", juce::Rectangle<int> (44, 632, 300, 30), juce::Justification::centredLeft);
     g.setColour (Colours::inkDim);
     g.setFont (printFont (11.0f, false));
-    g.drawText ("STEREO RING MODULATOR", juce::Rectangle<int> (46, 596, 300, 16), juce::Justification::centredLeft);
+    g.drawText ("STEREO RING MODULATOR", juce::Rectangle<int> (46, 662, 300, 16), juce::Justification::centredLeft);
 }
 
 void RandyGoatEditor::resized()
@@ -507,8 +644,11 @@ void RandyGoatEditor::resized()
         place (side.range,  inPanel (ch, kRangePos),  48);
     }
 
-    expression.setBounds (60, 66, 242, 28);
-    expTarget.setBounds (322, 60, 130, 26);
+    jackBox.setBounds (54, 54, 196, 26);
+    programBox.setBounds (268, 54, 206, 26);
+    for (int i = 0; i < rg::numDips; ++i)
+        dips[i].setBounds (dipBounds (i));
+    expression.setBounds (272, 118, 202, 28);
     place (linkSwitch, kLinkPos, 48);
     place (syncSwitch, kSyncPos, 48);
     place (phase, kPhasePos, 54);

@@ -28,6 +28,14 @@ public:
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 };
 
+/** One of the six micro-switches: a white tab in a slot, up = ON. */
+class DipSwitch final : public juce::Button
+{
+public:
+    DipSwitch() : juce::Button ({}) { setClickingTogglesState (true); }
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+};
+
 /** The stomp switch. */
 class FootSwitch final : public juce::Button
 {
@@ -63,6 +71,8 @@ private:
     void timerCallback() override;
     void setupKnob (juce::Slider&, const juce::String& tooltip);
     void updateEnablement();
+    void applyProgram (int index);
+    void showMatchingProgram();
 
     RandyGoatProcessor& processor;
     PedalLookAndFeel lnf;
@@ -72,13 +82,16 @@ private:
     juce::Slider expression, phase;
     ToggleSwitch linkSwitch, syncSwitch;
     FootSwitch footSwitch;
-    juce::ComboBox expTarget;
+    juce::ComboBox jackBox, programBox;
+    DipSwitch dips[rg::numDips];
 
     std::unique_ptr<SliderAttachment> expAtt, phaseAtt;
     std::unique_ptr<ButtonAttachment> linkAtt, syncAtt, bypassAtt;
-    std::unique_ptr<ComboAttachment> expTargetAtt;
+    std::unique_ptr<ButtonAttachment> dipAtts[rg::numDips];
+    std::unique_ptr<ComboAttachment> jackAtt;
 
-    bool ledOn = true, linked = false, locked = false;
+    bool ledOn = true, linked = false, locked = false, expActive = true;
+    int carrierKind = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RandyGoatEditor)
 };

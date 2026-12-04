@@ -5,6 +5,8 @@
 
 #include "dsp/RingModCore.h"
 
+#include <array>
+
 namespace ParamIDs
 {
     // Per side: the id plus "_l" or "_r" (see ParamIDs::side).
@@ -17,13 +19,42 @@ namespace ParamIDs
 
     // Global.
     inline constexpr auto exp     = "exp";
-    inline constexpr auto expDest = "exp_dest";
+    inline constexpr auto jack    = "cv_jack";   // what is plugged into the CV jack
+    // The six internal micro-switches: ParamIDs::dip (1..6).
     inline constexpr auto link    = "link";
     inline constexpr auto sync    = "osc_sync";
     inline constexpr auto phase   = "sync_phase";
     inline constexpr auto bypass  = "bypass";
 
     inline juce::String side (const char* base, int ch) { return juce::String (base) + (ch == 0 ? "_l" : "_r"); }
+    inline juce::String dip (int number) { return "dip" + juce::String (number); }
+}
+
+/** The switch programs from the Programmer's Reference Manual, plus a few more
+    that its "flexibility behind OSC" section describes. */
+struct JackProgram
+{
+    const char* name;
+    bool dip[rg::numDips];
+    rg::JackPlug plug;
+};
+
+inline const std::array<JackProgram, 10>& jackPrograms()
+{
+    using P = rg::JackPlug;
+    static const std::array<JackProgram, 10> programs {{
+        { "Exp pedal -> osc",                     { 1, 0, 0, 0, 0, 1 }, P::expression },
+        { "Exp pedal -> LPF",                     { 0, 1, 0, 0, 0, 1 }, P::expression },
+        { "Exp pedal -> osc + LPF",               { 1, 1, 0, 0, 0, 1 }, P::expression },
+        { "CV tip -> osc, ring -> LPF", { 1, 0, 0, 0, 1, 0 }, P::cvTipRing },
+        { "Tip = osc out, ring -> osc", { 0, 0, 1, 1, 0, 0 }, P::cvRingOnly },
+        { "Tip = osc out, ring -> LPF",   { 0, 0, 1, 0, 1, 0 }, P::cvRingOnly },
+        { "External carrier (tip -> OSC)",        { 0, 0, 1, 0, 0, 0 }, P::cvTipOnly },
+        { "Filter only (REF -> OSC)",             { 0, 0, 1, 0, 0, 1 }, P::jumper },
+        { "Osc self-mod (OSC -> CVO)", { 1, 0, 1, 0, 0, 0 }, P::nothing },
+        { "Osc sweeps LPF (OSC -> CVF)",  { 0, 1, 1, 0, 0, 0 }, P::nothing },
+    }};
+    return programs;
 }
 
 class RandyGoatProcessor final : public juce::AudioProcessor
@@ -61,14 +92,18 @@ public:
 
     /** Effective oscillator and filter frequencies, for the editor's readout. */
     std::atomic<float> displayOscHz[2] {}, displayLpfHz[2] {};
+    std::atomic<int> displayCarrier { 0 };   // rg::CvJack::Carrier
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     rg::Params readParams() const;
     void processChunk (juce::AudioBuffer<float>&, int numChannels, int start, int numSamples);
+    void readSidechain (juce::AudioBuffer<float>&, int numSamples);
+    void writeCvOut (juce::AudioBuffer<float>&, int numSamples);
 
     rg::RingModCore core;
-    std::unique_ptr<juce::dsp::Oversampling<float>> oversampling;
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampling, cvOversampling;
+    juce::AudioBuffer<float> cvBuffer;   // CV in from the sidechain, then CV out
     juce::AudioBuffer<float> dryCopy;
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryDelay { 1 };
     juce::SmoothedValue<float> bypassFade;
@@ -85,7 +120,8 @@ private:
     };
     SideParams sides[2];
     std::atomic<float>* pExp = nullptr;
-    std::atomic<float>* pExpDest = nullptr;
+    std::atomic<float>* pJack = nullptr;
+    std::atomic<float>* pDip[rg::numDips] {};
     std::atomic<float>* pLink = nullptr;
     std::atomic<float>* pSync = nullptr;
     std::atomic<float>* pPhase = nullptr;

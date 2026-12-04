@@ -91,6 +91,45 @@ void renderStereo (const rg::Params& p, double toneHz, std::vector<double>& l, s
     r.erase (r.begin(), r.begin() + settle);
 }
 
+
+/** Renders a mono tone through the left side with the CV jack in use.
+    tipIn / ringIn give the sidechain CV at time t; the CV out is returned in tipOut / ringOut. */
+template <typename TipFn, typename RingFn>
+std::vector<double> renderJack (const rg::Params& p, double toneHz, double amp, TipFn tipIn, RingFn ringIn,
+                                std::vector<double>* tipOut = nullptr, std::vector<double>* ringOut = nullptr, double seconds = 1.0)
+{
+    rg::RingModCore core;
+    core.prepare (fs, 1);
+    core.setParams (p);
+    const int settle = static_cast<int> (0.3 * fs);
+    const size_t n = static_cast<size_t> (settle + static_cast<int> (seconds * fs));
+    std::vector<double> buf (n), tip (n), ring (n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double t = static_cast<double> (i) / fs;
+        buf[i]  = amp * std::sin (rg::kTwoPi * toneHz * t);
+        tip[i]  = tipIn (t);
+        ring[i] = ringIn (t);
+    }
+    double* chans[] = { buf.data() };
+    double* cv[] = { tip.data(), ring.data() };
+    core.process (chans, 1, cv, static_cast<int> (n));
+    if (tipOut)  tipOut->assign (tip.begin() + settle, tip.end());
+    if (ringOut) ringOut->assign (ring.begin() + settle, ring.end());
+    return { buf.begin() + settle, buf.end() };
+}
+
+rg::Params program (std::initializer_list<int> closedSwitches, rg::JackPlug plug)
+{
+    rg::Params p;
+    for (auto& d : p.dip) d = false;
+    for (int sw : closedSwitches) p.dip[sw - 1] = true;   // the manual numbers them 1-6
+    p.jack = plug;
+    return p;
+}
+
+double zero (double) { return 0.0; }
+
 double correlation (const std::vector<double>& a, const std::vector<double>& b)
 {
     double ab = 0, aa = 0, bb = 0;
@@ -109,8 +148,9 @@ int main()
     check (std::abs (db (rg::volumeGain (0.5))) < 0.01, "VOLUME at noon is unity (dB)", db (rg::volumeGain (0.5)));
     check (db (rg::volumeGain (1.0)) > 15.0, "VOLUME max gives plenty of gain (dB)", db (rg::volumeGain (1.0)));
     check (rg::volumeGain (0.0) == 0.0, "VOLUME at zero is silent", rg::volumeGain (0.0));
-    check (std::abs (rg::applyExpression (0.3, 1.0) - 1.0) < 1e-9, "expression toe = top of range", rg::applyExpression (0.3, 1.0));
-    check (std::abs (rg::applyExpression (0.3, 0.0) - 0.3) < 1e-9, "expression heel = knob setting", rg::applyExpression (0.3, 0.0));
+    check (std::abs (rg::sumKnobAndCv (0.0, 1.0) - 1.0) < 1e-9, "CV: 0-5 V sweeps the whole range from knob at min", rg::sumKnobAndCv (0.0, 1.0));
+    check (std::abs (rg::sumKnobAndCv (0.3, 0.2) - 0.5) < 1e-9, "CV is summed with the knob", rg::sumKnobAndCv (0.3, 0.2));
+    check (rg::sumKnobAndCv (0.8, 1.0) == 1.0 && rg::sumKnobAndCv (0.2, -1.0) == 0.0, "CV + knob stays within the range", 0.0);
 
     // --- Ring modulation: sine carrier ----------------------------------------
     {
@@ -262,13 +302,108 @@ int main()
         check (correlation (l, r) < 0.99, "SYNC free: identical settings still drift apart (corr)", correlation (l, r));
     }
 
+
+    // --- CV jack: the manual's example programs --------------------------------
+    {
+        using rg::JackPlug;
+        const auto hiPos = [] (double hz) { return static_cast<float> (posFor (hz, true)); };
+        // Frequency the knob position + CV puts the left VCO on (it is calibrated -0.4 %).
+        const auto hzAt = [] (double pos) { return rg::oscFreqHz (pos, true) * 0.996; };
+
+        // 1+6, expression pedal -> oscillator. Heel = knob, half way adds half a sweep.
+        auto p = program ({ 1, 6 }, JackPlug::expression);
+        p.ch[0].freq = 0.2f;
+        p.exp = 0.0f;
+        auto y = render (p, 1000.0, 0.3);
+        check (toneLevelNear (y, 1000.0 + hzAt (0.2)) > 0.1, "P1 exp->osc: heel leaves FREQ where the knob is", toneLevelNear (y, 1000.0 + hzAt (0.2)));
+        p.exp = 0.4f;
+        y = render (p, 1000.0, 0.3);
+        check (toneLevelNear (y, 1000.0 + hzAt (0.6)) > 0.1, "P1 exp->osc: pedal at 40 % adds 40 % of the sweep", toneLevelNear (y, 1000.0 + hzAt (0.6)));
+
+        // 2+6, expression pedal -> filter: closed LPF opens with the pedal; the VCO stays put.
+        p = program ({ 2, 6 }, JackPlug::expression);
+        p.ch[0].freq = hiPos (500.0); p.ch[0].lpf = 0.0f; p.exp = 0.0f;
+        const double closed = toneLevelNear (render (p, 1500.0, 0.3), 2000.0);
+        p.exp = 1.0f;
+        y = render (p, 1500.0, 0.3);
+        const double opened = toneLevelNear (y, 2000.0);
+        check (db (opened / closed) > 40.0, "P2 exp->LPF: toe opens the filter (dB)", db (opened / closed));
+        check (toneLevelNear (y, 1000.0) > 0.1, "P2 exp->LPF: oscillator unaffected", toneLevelNear (y, 1000.0));
+
+        // 1+2+6, expression pedal -> both.
+        p = program ({ 1, 2, 6 }, JackPlug::expression);
+        p.ch[0].freq = 0.0f; p.ch[0].lpf = 0.0f; p.exp = 0.5f;
+        y = render (p, 1000.0, 0.3);
+        check (toneLevelNear (y, 1000.0 + hzAt (0.5)) > 0.05, "P3 exp->both: oscillator moved and filter opened", toneLevelNear (y, 1000.0 + hzAt (0.5)));
+
+        // Without REF (switch 6 open) the pedal has nothing across it: no effect.
+        p = program ({ 1 }, JackPlug::expression);
+        p.ch[0].freq = 0.2f; p.exp = 1.0f;
+        y = render (p, 1000.0, 0.3);
+        check (toneLevelNear (y, 1000.0 + hzAt (0.2)) > 0.1, "exp pedal without REF (6 off) does nothing", toneLevelNear (y, 1000.0 + hzAt (0.2)));
+
+        // 1+5, tip CV -> oscillator, ring CV -> filter.
+        p = program ({ 1, 5 }, JackPlug::cvTipRing);
+        p.ch[0].freq = 0.0f; p.ch[0].lpf = 0.0f;
+        y = renderJack (p, 1000.0, 0.3, [] (double) { return 0.5; }, [] (double) { return 1.0; });   // 2.5 V, 5 V
+        check (toneLevelNear (y, 1000.0 + hzAt (0.5)) > 0.1, "P4 tip 2.5 V -> osc at half sweep, ring 5 V opens LPF", toneLevelNear (y, 1000.0 + hzAt (0.5)));
+
+        // 3+4, tip outputs the oscillator, ring CV -> oscillator (a VCO).
+        p = program ({ 3, 4 }, JackPlug::cvRingOnly);
+        p.ch[0].freq = 0.0f;
+        std::vector<double> tipOut;
+        renderJack (p, 1000.0, 0.3, zero, [] (double) { return 0.5; }, &tipOut);
+        check (toneLevelNear (tipOut, hzAt (0.5)) > 0.9, "P5 tip = OSC out at the frequency the ring CV sets", toneLevelNear (tipOut, hzAt (0.5)));
+
+        // 3+5, tip outputs the oscillator, ring CV -> filter.
+        p = program ({ 3, 5 }, JackPlug::cvRingOnly);
+        p.ch[0].freq = hiPos (300.0); p.ch[0].lpf = 0.0f;
+        std::vector<double> ringOut;
+        y = renderJack (p, 1000.0, 0.3, zero, [] (double) { return 1.0; }, &tipOut, &ringOut);
+        check (toneLevelNear (tipOut, 300.0 * 0.996) > 0.9 && toneLevelNear (y, 1300.0 * 0.996) > 0.05,
+               "P6 tip = OSC out, ring CV opens the filter", toneLevelNear (y, 1300.0 * 0.996));
+        check (std::abs (ringOut[1000] - 1.0) < 1e-9, "  ...ring out reads back the CV on it (V/5)", ringOut[1000]);
+
+        // 3 + CV on tip: an external carrier replaces the oscillator.
+        p = program ({ 3 }, JackPlug::cvTipOnly);
+        p.ch[0].freq = hiPos (100.0);
+        y = renderJack (p, 1000.0, 0.3, [] (double t) { return std::sin (rg::kTwoPi * 330.0 * t); }, zero);
+        check (toneLevel (y, 1330.0) > 0.1 && toneLevel (y, 670.0) > 0.1 && toneLevelNear (y, 1100.0) < 1e-3,
+               "external carrier on OSC: sidebands of the CV, not the VCO", toneLevel (y, 1330.0));
+
+        // 3+6 with a tip-ring jumper: REF on OSC, the pedal becomes a low-pass filter.
+        p = program ({ 3, 6 }, JackPlug::jumper);
+        p.ch[0].freq = hiPos (100.0); p.ch[0].lpf = 1.0f;
+        y = render (p, 1000.0, 0.3);
+        check (std::abs (db (toneLevel (y, 1000.0) / 0.3) - db (1.25)) < 0.5 && toneLevelNear (y, 1100.0) < 1e-3,
+               "REF -> OSC (jumper): no ring mod, input passes (dB)", db (toneLevel (y, 1000.0) / 0.3));
+        p.ch[0].lpf = 0.0f;
+        y = render (p, 1000.0, 0.3);
+        check (db (toneLevel (y, 1000.0) / 0.3) < -30.0, "  ...and LPF filters it like a plain low-pass (dB)", db (toneLevel (y, 1000.0) / 0.3));
+
+        // 1+3: OSC tied to its own CVO through the tip - the oscillator modulates itself.
+        p = program ({ 1, 3 }, JackPlug::nothing);
+        p.ch[0].freq = hiPos (200.0);
+        y = render (p, 1000.0, 0.3);
+        double peak = 0.0; bool fin = true;
+        for (double v : y) { peak = std::max (peak, std::abs (v)); fin = fin && std::isfinite (v); }
+        check (fin && peak > 0.05 && toneLevelNear (y, 1200.0 * 0.996) < 0.1, "OSC -> CVO self-modulation: stable, spectrum spread", toneLevelNear (y, 1200.0 * 0.996));
+
+        // Nothing plugged in and no switches: the jack does nothing.
+        p = program ({}, JackPlug::nothing);
+        p.ch[0].freq = hiPos (100.0);
+        y = render (p, 1000.0, 0.3);
+        check (toneLevelNear (y, 1100.0) > 0.1, "all switches off: FREQ alone sets the oscillator", toneLevelNear (y, 1100.0));
+    }
+
     // --- Robustness: random settings and loud noise stay finite ---------------
     {
         rg::RingModCore core;
         core.prepare (fs, 2);
         rg::Lcg rng;
-        std::vector<double> l (512), r (512);
+        std::vector<double> l (512), r (512), tipCv (512), ringCv (512);
         double* chans[] = { l.data(), r.data() };
+        double* cvChans[] = { tipCv.data(), ringCv.data() };
         bool finite = true;
         double peak = 0.0;
         for (int blockIndex = 0; blockIndex < 2000; ++blockIndex)
@@ -287,13 +422,18 @@ int main()
             p.link = rng.next() > 0.5;
             p.sync = rng.next() > 0.0 ? rg::OscSync::lock : rg::OscSync::free;
             p.phaseDeg = static_cast<float> (180.0 + 180.0 * rng.next());
-            p.expDest = static_cast<rg::ExpDest> ((blockIndex / 7) % 4);
+            p.jack = static_cast<rg::JackPlug> ((blockIndex / 7) % 6);
+            for (auto& d : p.dip) d = rng.next() > 0.0;
             core.setParams (p);
-            for (size_t i = 0; i < l.size(); ++i) { l[i] = 4.0 * rng.next(); r[i] = 4.0 * rng.next(); }
-            core.process (chans, 2, 512);
             for (size_t i = 0; i < l.size(); ++i)
             {
-                finite = finite && std::isfinite (l[i]) && std::isfinite (r[i]);
+                l[i] = 4.0 * rng.next(); r[i] = 4.0 * rng.next();
+                tipCv[i] = 3.0 * rng.next(); ringCv[i] = 3.0 * rng.next();
+            }
+            core.process (chans, 2, cvChans, 512);
+            for (size_t i = 0; i < l.size(); ++i)
+            {
+                finite = finite && std::isfinite (l[i]) && std::isfinite (r[i]) && std::isfinite (tipCv[i]) && std::isfinite (ringCv[i]);
                 peak = std::max ({ peak, std::abs (l[i]), std::abs (r[i]) });
             }
         }
