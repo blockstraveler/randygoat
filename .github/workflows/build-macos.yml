@@ -1,0 +1,61 @@
+name: Build macOS (AU + VST3)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal arm64 + x86_64)
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Collect and sign plug-ins
+        run: |
+          ART=build/RandyGoat_artefacts/Release
+          mkdir -p dist
+          cp -R "$ART/AU/RandyGoat Ring Mod.component" dist/
+          cp -R "$ART/VST3/RandyGoat Ring Mod.vst3" dist/
+          cp -R "$ART/Standalone/RandyGoat Ring Mod.app" dist/
+          # Ad-hoc signature: enough for a local install (see README).
+          for b in dist/*.component dist/*.vst3 dist/*.app; do
+            codesign --force --deep --sign - "$b"
+          done
+          cp scripts/install-mac.sh dist/
+          lipo -info "dist/RandyGoat Ring Mod.vst3/Contents/MacOS/RandyGoat Ring Mod"
+
+      - name: Validate the Audio Unit (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist/RandyGoat Ring Mod.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -a | grep -i Rgot || true
+          auval -strict -v aufx Rgrm Rgot
+
+      - name: Validate with pluginval (VST3 and AU)
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          PV=pluginval.app/Contents/MacOS/pluginval
+          $PV --strictness-level 10 --validate-in-process --skip-gui-tests "dist/RandyGoat Ring Mod.vst3"
+          $PV --strictness-level 10 --validate-in-process --skip-gui-tests ~/Library/Audio/Plug-Ins/Components/"RandyGoat Ring Mod.component"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: RandyGoat-macOS-universal
+          path: dist
