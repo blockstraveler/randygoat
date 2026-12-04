@@ -46,28 +46,39 @@ public:
     void resized() override;
 
 private:
-    void timerCallback() override;
-    void setupKnob (juce::Slider&, const juce::String& tooltip);
-
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+
+    /** One side's controls: a full set of the pedal's knobs and switches. */
+    struct Side
+    {
+        juce::Slider volume, mix, lpf, freq;
+        ToggleSwitch wave, range;
+        std::unique_ptr<SliderAttachment> volumeAtt, mixAtt, lpfAtt, freqAtt;
+        std::unique_ptr<ButtonAttachment> waveAtt, rangeAtt;
+        juce::String readout;
+    };
+
+    void timerCallback() override;
+    void setupKnob (juce::Slider&, const juce::String& tooltip);
+    void updateEnablement();
 
     RandyGoatProcessor& processor;
     PedalLookAndFeel lnf;
     juce::TooltipWindow tooltips { this, 600 };
 
-    juce::Slider volume, mix, lpf, freq, expression;
-    ToggleSwitch waveSwitch, rangeSwitch;
+    Side sides[2];
+    juce::Slider expression, phase;
+    ToggleSwitch linkSwitch, syncSwitch;
     FootSwitch footSwitch;
     juce::ComboBox expTarget;
 
-    std::unique_ptr<SliderAttachment> volumeAtt, mixAtt, lpfAtt, freqAtt, expAtt;
-    std::unique_ptr<ButtonAttachment> waveAtt, rangeAtt, bypassAtt;
+    std::unique_ptr<SliderAttachment> expAtt, phaseAtt;
+    std::unique_ptr<ButtonAttachment> linkAtt, syncAtt, bypassAtt;
     std::unique_ptr<ComboAttachment> expTargetAtt;
 
-    juce::String readout;
-    bool ledOn = true;
+    bool ledOn = true, linked = false, locked = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RandyGoatEditor)
 };

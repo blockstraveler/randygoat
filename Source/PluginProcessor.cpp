@@ -21,25 +21,40 @@ juce::AudioProcessorValueTreeState::ParameterLayout RandyGoatProcessor::createLa
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    const auto dial = [] (const char* id, const char* name, float def, std::function<String (float, int)> toText)
+    const auto dial = [] (const String& id, const String& name, float def, std::function<String (float, int)> toText)
     {
         return std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), def,
                                                       AudioParameterFloatAttributes().withStringFromValueFunction (std::move (toText)));
     };
 
-    layout.add (dial (ParamIDs::volume, "Volume", 0.5f, [] (float v, int)
+    for (int ch = 0; ch < 2; ++ch)
     {
-        const auto g = rg::volumeGain (v);
-        return g <= 0.0 ? String ("-inf dB") : String (Decibels::gainToDecibels (g, -100.0), 1) + " dB";
-    }));
-    layout.add (dial (ParamIDs::mix,  "Mix",  1.0f, [] (float v, int) { return String (roundToInt (v * 100.0f)) + " % wet"; }));
-    layout.add (dial (ParamIDs::lpf,  "LPF",  0.75f, [] (float v, int) { return formatHz (rg::lpfFreqHz (v)); }));
-    layout.add (dial (ParamIDs::freq, "Freq", 0.5f, formatDial));
+        const String prefix = ch == 0 ? "L " : "R ";
+        auto group = std::make_unique<AudioProcessorParameterGroup> (ch == 0 ? "left" : "right", ch == 0 ? "Left" : "Right", " | ");
 
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::sine, 1 }, "Wave (SQ/SI)", true,
-                    AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "Sine" : "Square"; })));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::rangeHi, 1 }, "Range (LO/HI)", true,
-                    AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "HI 18 Hz-2.4 kHz" : "LO 0.5-45 Hz"; })));
+        group->addChild (dial (ParamIDs::side (ParamIDs::volume, ch), prefix + "Volume", 0.5f, [] (float v, int)
+        {
+            const auto g = rg::volumeGain (v);
+            return g <= 0.0 ? String ("-inf dB") : String (Decibels::gainToDecibels (g, -100.0), 1) + " dB";
+        }));
+        group->addChild (dial (ParamIDs::side (ParamIDs::mix, ch),  prefix + "Mix",  1.0f, [] (float v, int) { return String (roundToInt (v * 100.0f)) + " % wet"; }));
+        group->addChild (dial (ParamIDs::side (ParamIDs::lpf, ch),  prefix + "LPF",  0.75f, [] (float v, int) { return formatHz (rg::lpfFreqHz (v)); }));
+        group->addChild (dial (ParamIDs::side (ParamIDs::freq, ch), prefix + "Freq", 0.5f, formatDial));
+        group->addChild (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::side (ParamIDs::sine, ch), 1 }, prefix + "Wave (SQ/SI)", true,
+                            AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "Sine" : "Square"; })));
+        group->addChild (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::side (ParamIDs::rangeHi, ch), 1 }, prefix + "Range (LO/HI)", true,
+                            AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "HI 18 Hz-2.4 kHz" : "LO 0.5-45 Hz"; })));
+        layout.add (std::move (group));
+    }
+
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::link, 1 }, "Link L/R", false,
+                    AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "Linked" : "Separate"; })));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::sync, 1 }, "Osc Sync", false,
+                    AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "Lock" : "Free"; })));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::phase, 1 }, "Sync Phase",
+                    NormalisableRange<float> (0.0f, 360.0f), 90.0f,
+                    AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " deg"; })
+                                                   .withLabel ("deg")));
 
     layout.add (dial (ParamIDs::exp, "Expression", 0.0f, formatDial));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::expDest, 1 }, "Expression Target",
@@ -55,24 +70,33 @@ RandyGoatProcessor::RandyGoatProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "RandyGoat", createLayout())
 {
-    pFreq    = apvts.getRawParameterValue (ParamIDs::freq);
-    pRangeHi = apvts.getRawParameterValue (ParamIDs::rangeHi);
-    pSine    = apvts.getRawParameterValue (ParamIDs::sine);
-    pLpf     = apvts.getRawParameterValue (ParamIDs::lpf);
-    pMix     = apvts.getRawParameterValue (ParamIDs::mix);
-    pVolume  = apvts.getRawParameterValue (ParamIDs::volume);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto& sp = sides[ch];
+        sp.freq    = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::freq, ch));
+        sp.rangeHi = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::rangeHi, ch));
+        sp.sine    = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::sine, ch));
+        sp.lpf     = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::lpf, ch));
+        sp.mix     = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::mix, ch));
+        sp.volume  = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::volume, ch));
+    }
     pExp     = apvts.getRawParameterValue (ParamIDs::exp);
     pExpDest = apvts.getRawParameterValue (ParamIDs::expDest);
+    pLink    = apvts.getRawParameterValue (ParamIDs::link);
+    pSync    = apvts.getRawParameterValue (ParamIDs::sync);
+    pPhase   = apvts.getRawParameterValue (ParamIDs::phase);
     bypassParam = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (ParamIDs::bypass));
     jassert (bypassParam != nullptr);
 }
 
 bool RandyGoatProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
+    // Mono -> mono (left side only), mono -> stereo (one input into both sides), stereo -> stereo.
+    const auto in  = layouts.getMainInputChannelSet();
     const auto out = layouts.getMainOutputChannelSet();
-    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
-        return false;
-    return layouts.getMainInputChannelSet() == out;
+    if (out == juce::AudioChannelSet::stereo())
+        return in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono();
+    return out == juce::AudioChannelSet::mono() && in == juce::AudioChannelSet::mono();
 }
 
 void RandyGoatProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -105,14 +129,22 @@ void RandyGoatProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 rg::Params RandyGoatProcessor::readParams() const
 {
     rg::Params p;
-    p.freq    = pFreq->load();
-    p.rangeHi = pRangeHi->load() >= 0.5f;
-    p.sine    = pSine->load() >= 0.5f;
-    p.lpf     = pLpf->load();
-    p.mix     = pMix->load();
-    p.volume  = pVolume->load();
-    p.exp     = pExp->load();
-    p.expDest = static_cast<rg::ExpDest> (juce::jlimit (0, 3, juce::roundToInt (pExpDest->load())));
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto& sp = sides[ch];
+        auto& c = p.ch[ch];
+        c.freq    = sp.freq->load();
+        c.rangeHi = sp.rangeHi->load() >= 0.5f;
+        c.sine    = sp.sine->load() >= 0.5f;
+        c.lpf     = sp.lpf->load();
+        c.mix     = sp.mix->load();
+        c.volume  = sp.volume->load();
+    }
+    p.exp      = pExp->load();
+    p.expDest  = static_cast<rg::ExpDest> (juce::jlimit (0, 3, juce::roundToInt (pExpDest->load())));
+    p.link     = pLink->load() >= 0.5f;
+    p.sync     = pSync->load() >= 0.5f ? rg::OscSync::lock : rg::OscSync::free;
+    p.phaseDeg = pPhase->load();
     return p;
 }
 
@@ -128,6 +160,10 @@ void RandyGoatProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (numSamples == 0 || numChannels == 0 || oversampling == nullptr)
         return;
 
+    // Mono in, stereo out: the one input feeds both sides.
+    if (getTotalNumInputChannels() == 1 && numChannels == 2)
+        buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
+
     core.setParams (readParams());
     bypassFade.setTargetValue (bypassParam->get() ? 1.0f : 0.0f);
 
@@ -136,8 +172,11 @@ void RandyGoatProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int start = 0; start < numSamples; start += chunkSize)
         processChunk (buffer, numChannels, start, juce::jmin (chunkSize, numSamples - start));
 
-    displayOscHz.store (static_cast<float> (core.getOscHz()));
-    displayLpfHz.store (static_cast<float> (core.getLpfHz()));
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        displayOscHz[ch].store (static_cast<float> (core.getOscHz (ch)));
+        displayLpfHz[ch].store (static_cast<float> (core.getLpfHz (ch)));
+    }
 }
 
 void RandyGoatProcessor::processChunk (juce::AudioBuffer<float>& buffer, int numChannels, int start, int numSamples)

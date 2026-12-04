@@ -38,6 +38,15 @@ double toneLevel (const std::vector<double>& x, double freq)
     return 2.0 * std::sqrt (re * re + im * im) / wsum;
 }
 
+/** Strongest component within +/-3 Hz: the VCOs are calibrated slightly off nominal, like real ones. */
+double toneLevelNear (const std::vector<double>& x, double freq)
+{
+    double best = 0.0;
+    for (double f = freq - 3.0; f <= freq + 3.0; f += 0.1)
+        best = std::max (best, toneLevel (x, f));
+    return best;
+}
+
 double db (double a) { return 20.0 * std::log10 (std::max (a, 1.0e-12)); }
 
 /** Knob position that puts the VCO on a given frequency. */
@@ -63,6 +72,31 @@ std::vector<double> render (const rg::Params& p, double toneHz, double amp, doub
     core.process (chans, 1, static_cast<int> (buf.size()));
     return { buf.begin() + settle, buf.end() };
 }
+
+// Renders the same tone through both sides of a stereo instance.
+void renderStereo (const rg::Params& p, double toneHz, std::vector<double>& l, std::vector<double>& r, double seconds = 1.0)
+{
+    rg::RingModCore core;
+    core.prepare (fs, 2);
+    core.setParams (p);
+    const int settle = static_cast<int> (0.3 * fs);
+    const size_t n = static_cast<size_t> (settle + static_cast<int> (seconds * fs));
+    l.resize (n);
+    r.resize (n);
+    for (size_t i = 0; i < n; ++i)
+        l[i] = r[i] = 0.3 * std::sin (rg::kTwoPi * toneHz * static_cast<double> (i) / fs);
+    double* chans[] = { l.data(), r.data() };
+    core.process (chans, 2, static_cast<int> (n));
+    l.erase (l.begin(), l.begin() + settle);
+    r.erase (r.begin(), r.begin() + settle);
+}
+
+double correlation (const std::vector<double>& a, const std::vector<double>& b)
+{
+    double ab = 0, aa = 0, bb = 0;
+    for (size_t i = 0; i < a.size(); ++i) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; }
+    return ab / std::sqrt (aa * bb + 1e-30);
+}
 } // namespace
 
 int main()
@@ -81,8 +115,8 @@ int main()
     // --- Ring modulation: sine carrier ----------------------------------------
     {
         rg::Params p;
-        p.freq = static_cast<float> (posFor (100.0, true));
-        p.rangeHi = true; p.sine = true; p.lpf = 1.0f; p.mix = 1.0f; p.volume = 0.5f;
+        p.ch[0].freq = static_cast<float> (posFor (100.0, true));
+        p.ch[0].rangeHi = true; p.ch[0].sine = true; p.ch[0].lpf = 1.0f; p.ch[0].mix = 1.0f; p.ch[0].volume = 0.5f;
         const auto y = render (p, 440.0, 0.3);
 
         const double sum = toneLevel (y, 540.0), diff = toneLevel (y, 340.0);
@@ -97,23 +131,23 @@ int main()
     // --- Square carrier makes odd-harmonic sidebands --------------------------
     {
         rg::Params p;
-        p.freq = static_cast<float> (posFor (100.0, true));
-        p.sine = false; p.lpf = 1.0f; p.mix = 1.0f;
+        p.ch[0].freq = static_cast<float> (posFor (100.0, true));
+        p.ch[0].sine = false; p.ch[0].lpf = 1.0f; p.ch[0].mix = 1.0f;
         const auto y = render (p, 1000.0, 0.3);
-        const double first = toneLevel (y, 1100.0), third = toneLevel (y, 1300.0);
+        const double first = toneLevelNear (y, 1100.0), third = toneLevelNear (y, 1300.0);
         check (std::abs (db (third / first) - db (1.0 / 3.0)) < 1.5, "square: 3rd-harmonic sideband at -9.5 dB (dB)", db (third / first));
     }
 
     // --- Low-pass filter acts on the wet signal only --------------------------
     {
         rg::Params open, closed;
-        open.freq = closed.freq = static_cast<float> (posFor (500.0, true));
-        open.lpf = 1.0f; closed.lpf = 0.0f;
+        open.ch[0].freq = closed.ch[0].freq = static_cast<float> (posFor (500.0, true));
+        open.ch[0].lpf = 1.0f; closed.ch[0].lpf = 0.0f;
         const double wetOpen   = toneLevel (render (open,   1500.0, 0.3), 2000.0);
         const double wetClosed = toneLevel (render (closed, 1500.0, 0.3), 2000.0);
         check (db (wetClosed / wetOpen) < -40.0, "LPF closed cuts the 2 kHz sum tone (dB)", db (wetClosed / wetOpen));
 
-        open.mix = closed.mix = 0.0f;
+        open.ch[0].mix = closed.ch[0].mix = 0.0f;
         const double dryOpen   = toneLevel (render (open,   1500.0, 0.3), 1500.0);
         const double dryClosed = toneLevel (render (closed, 1500.0, 0.3), 1500.0);
         check (std::abs (db (dryClosed / dryOpen)) < 0.05, "LPF does not touch the dry signal (dB)", db (dryClosed / dryOpen));
@@ -122,7 +156,7 @@ int main()
     // --- Dry path is unity at noon, with JFET colour at high level ------------
     {
         rg::Params p;
-        p.mix = 0.0f; p.volume = 0.5f;
+        p.ch[0].mix = 0.0f; p.ch[0].volume = 0.5f;
         const auto y = render (p, 440.0, 0.1);
         check (std::abs (db (toneLevel (y, 440.0) / 0.1)) < 0.25, "dry, VOLUME noon: unity gain (dB)", db (toneLevel (y, 440.0) / 0.1));
 
@@ -134,7 +168,7 @@ int main()
     // --- Output stage clips near the rails ------------------------------------
     {
         rg::Params p;
-        p.mix = 0.0f; p.volume = 1.0f;
+        p.ch[0].mix = 0.0f; p.ch[0].volume = 1.0f;
         const auto y = render (p, 440.0, 2.0, 0.2);
         double peak = 0.0;
         for (double v : y) peak = std::max (peak, std::abs (v));
@@ -144,7 +178,7 @@ int main()
     // --- LO range: tremolo-like, sample-accurate stability --------------------
     {
         rg::Params p;
-        p.rangeHi = false; p.freq = static_cast<float> (posFor (2.0, false));
+        p.ch[0].rangeHi = false; p.ch[0].freq = static_cast<float> (posFor (2.0, false));
         const auto y = render (p, 440.0, 0.3, 1.0);
         // At 2 Hz, the amplitude envelope crosses zero 4 times per second.
         int lowBlocks = 0;
@@ -156,6 +190,76 @@ int main()
             if (pk < 0.03) ++lowBlocks;
         }
         check (lowBlocks >= 3 && lowBlocks <= 30, "LO 2 Hz: amplitude dips through zero (5 ms blocks)", lowBlocks);
+    }
+
+
+    // --- Stereo: separate controls per side -----------------------------------
+    {
+        rg::Params p;
+        p.ch[0].freq = static_cast<float> (posFor (100.0, true));
+        p.ch[1].freq = static_cast<float> (posFor (250.0, true));
+        std::vector<double> l, r;
+        renderStereo (p, 1000.0, l, r);
+        check (db (toneLevel (l, 1100.0) / toneLevel (l, 1250.0)) > 30.0, "stereo: left uses its own FREQ (100 Hz) (dB)", db (toneLevel (l, 1100.0) / toneLevel (l, 1250.0)));
+        check (db (toneLevel (r, 1250.0) / toneLevel (r, 1100.0)) > 30.0, "stereo: right uses its own FREQ (250 Hz) (dB)", db (toneLevel (r, 1250.0) / toneLevel (r, 1100.0)));
+
+        p.ch[1].mix = 0.0f;
+        renderStereo (p, 1000.0, l, r);
+        check (db (toneLevel (r, 1000.0) / 0.3) > -0.3 && toneLevel (r, 1250.0) < 1e-3, "stereo: right MIX dry while left stays wet", db (toneLevel (r, 1000.0) / 0.3));
+        check (toneLevel (l, 1100.0) > 0.05, "  ...left still ring-modulated", toneLevel (l, 1100.0));
+
+        p.link = true;
+        renderStereo (p, 1000.0, l, r);
+        check (db (toneLevel (r, 1100.0) / toneLevel (r, 1250.0)) > 30.0 && toneLevel (r, 1000.0) < 0.05,
+               "LINK: right follows the left side's controls", db (toneLevel (r, 1100.0) / toneLevel (r, 1250.0)));
+    }
+
+    // --- Oscillator sync -------------------------------------------------------
+    {
+        rg::Params p;
+        p.ch[0].freq = static_cast<float> (posFor (100.0, true));
+        p.ch[1].freq = static_cast<float> (posFor (250.0, true));
+        p.sync = rg::OscSync::lock;
+        p.phaseDeg = 0.0f;
+        std::vector<double> l, r;
+        renderStereo (p, 440.0, l, r);
+        check (db (toneLevel (r, 540.0) / toneLevel (r, 690.0)) > 30.0, "SYNC lock: right VCO runs at the left's frequency (dB)", db (toneLevel (r, 540.0) / toneLevel (r, 690.0)));
+        check (correlation (l, r) > 0.999, "SYNC lock, 0 deg: left and right in phase (corr)", correlation (l, r));
+
+        p.phaseDeg = 180.0f;
+        renderStereo (p, 440.0, l, r);
+        check (correlation (l, r) < -0.99, "SYNC lock, 180 deg: right carrier inverted (corr)", correlation (l, r));
+
+        p.phaseDeg = 90.0f;
+        renderStereo (p, 440.0, l, r);
+        check (std::abs (correlation (l, r)) < 0.1, "SYNC lock, 90 deg: quadrature, uncorrelated (corr)", correlation (l, r));
+
+        // LO-range 1 Hz at 180 deg: an auto-panner. Left and right envelopes alternate.
+        p.ch[0].rangeHi = false;
+        p.ch[0].freq = static_cast<float> (posFor (1.0, false));
+        p.phaseDeg = 90.0f;   // sin vs cos: |sin| and |cos| peak alternately
+        renderStereo (p, 440.0, l, r, 2.0);
+        std::vector<double> el, er;
+        const size_t blk = static_cast<size_t> (fs / 100.0);
+        for (size_t b = 0; b + blk <= l.size(); b += blk)
+        {
+            double a = 0, c = 0;
+            for (size_t i = b; i < b + blk; ++i) { a = std::max (a, std::abs (l[i])); c = std::max (c, std::abs (r[i])); }
+            el.push_back (a);
+            er.push_back (c);
+        }
+        double ml = 0, mr = 0;
+        for (size_t i = 0; i < el.size(); ++i) { ml += el[i]; mr += er[i]; }
+        ml /= (double) el.size(); mr /= (double) er.size();
+        for (auto& v : el) v -= ml;
+        for (auto& v : er) v -= mr;
+        check (correlation (el, er) < -0.8, "SYNC lock, LO 1 Hz, 90 deg: envelopes alternate (corr)", correlation (el, er));
+
+        // Free running with the same settings: the two VCOs drift apart independently.
+        p = rg::Params {};
+        p.ch[0].freq = p.ch[1].freq = static_cast<float> (posFor (100.0, true));
+        renderStereo (p, 440.0, l, r, 3.0);
+        check (correlation (l, r) < 0.99, "SYNC free: identical settings still drift apart (corr)", correlation (l, r));
     }
 
     // --- Robustness: random settings and loud noise stay finite ---------------
@@ -170,13 +274,19 @@ int main()
         for (int blockIndex = 0; blockIndex < 2000; ++blockIndex)
         {
             rg::Params p;
-            p.freq = static_cast<float> (0.5 + 0.5 * rng.next());
-            p.lpf = static_cast<float> (0.5 + 0.5 * rng.next());
-            p.mix = static_cast<float> (0.5 + 0.5 * rng.next());
-            p.volume = static_cast<float> (0.5 + 0.5 * rng.next());
+            for (auto& c : p.ch)
+            {
+                c.freq = static_cast<float> (0.5 + 0.5 * rng.next());
+                c.lpf = static_cast<float> (0.5 + 0.5 * rng.next());
+                c.mix = static_cast<float> (0.5 + 0.5 * rng.next());
+                c.volume = static_cast<float> (0.5 + 0.5 * rng.next());
+                c.rangeHi = rng.next() > 0.0;
+                c.sine = rng.next() > 0.0;
+            }
             p.exp = static_cast<float> (0.5 + 0.5 * rng.next());
-            p.rangeHi = rng.next() > 0.0;
-            p.sine = rng.next() > 0.0;
+            p.link = rng.next() > 0.5;
+            p.sync = rng.next() > 0.0 ? rg::OscSync::lock : rg::OscSync::free;
+            p.phaseDeg = static_cast<float> (180.0 + 180.0 * rng.next());
             p.expDest = static_cast<rg::ExpDest> ((blockIndex / 7) % 4);
             core.setParams (p);
             for (size_t i = 0; i < l.size(); ++i) { l[i] = 4.0 * rng.next(); r[i] = 4.0 * rng.next(); }

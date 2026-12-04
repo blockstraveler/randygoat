@@ -1,6 +1,6 @@
 # RandyGoat Ring Mod
 
-An AU and VST3 ring modulator for macOS (VST3 also builds on Linux). It models the
+A stereo AU and VST3 ring modulator for macOS (VST3 also builds on Linux). It models the
 circuit of the Fairfield Circuitry *Randy's Revenge* pedal, working from its
 published spec sheet and photos of the board.
 
@@ -9,7 +9,19 @@ published spec sheet and photos of the board.
 
 ![Editor](docs/editor.png)
 
-## Controls
+## Stereo
+
+There are two complete pedal circuits, **L** and **R**. Each has its own VCO and a full set of controls. The plugin runs stereo → stereo, mono → stereo (the one input feeds both sides), or mono → mono (left side only).
+
+| Stereo control | What it does |
+|---|---|
+| **CONTROLS: SPLIT / LINK** | SPLIT: each side uses its own knobs and switches. LINK: the right side uses the left side's (the right panel greys out). |
+| **OSC SYNC: FREE / LOCK** | FREE: two independent oscillators. Like two real pedals, each is calibrated slightly off (±0.4 %) and drifts on its own, so at the same setting they slowly beat against each other. LOCK: the right oscillator follows the left one's frequency, offset by PHASE. Its own FREQ and LO/HI are then ignored. |
+| **PHASE** | The right oscillator's offset from the left, 0–360°, when locked. 0°: identical carriers. 180°: opposite polarity. 90° in the LO range: an auto-panner (the two sides' tremolo alternates). A phase-locked loop glides into the lock and to new offsets (~15 ms) instead of clicking. |
+
+LINK and LOCK are independent. LINK + LOCK + PHASE gives one set of knobs with a stereo spread set by PHASE. SPLIT + LOCK gives one rate with different filters, mixes or waveforms per side.
+
+## Controls (per side)
 
 | Control | What it does |
 |---|---|
@@ -19,8 +31,8 @@ published spec sheet and photos of the board.
 | **FREQ** | Oscillator frequency within the selected range. The readout shows the actual Hz. |
 | **SQ / SI** | Square or sine wave into the multiplier. |
 | **LO / HI** | LO: 0.5 – 45 Hz (tremolo, chop). HI: 18 Hz – 2.4 kHz (bells, tuned intervals). |
-| **Footswitch** | True bypass: when bypassed, the output is the input sample for sample. |
-| **CV / EXP** | Stands in for the CV jack's expression pedal. Heel = the knob's setting, toe = the top of its range. **Target** picks what it sweeps (FREQ by default, as with the pedal's default micro-switch setting; or LPF, or both). Automate it from your DAW the way you'd rock a pedal. |
+| **Footswitch** | True bypass of both sides: when bypassed, the output is the input sample for sample. |
+| **CV / EXP** | Stands in for the CV jack's expression pedal, and drives both sides. Heel = the knob's setting, toe = the top of its range. **Target** picks what it sweeps (FREQ by default, as with the pedal's default micro-switch setting; or LPF, or both). Automate it from your DAW the way you'd rock a pedal. |
 
 ## How it's modelled
 
@@ -77,5 +89,5 @@ On Linux, install JUCE's dependencies first (`libasound2-dev libx11-dev libxrand
 
 ## Tests
 
-- `tests/dsp_tests.cpp` (no JUCE needed) checks the model: VCO ranges, volume taper, sum and difference tones, the bleed levels, square-wave sidebands, that the LPF acts on the wet signal only, JFET harmonics, output clipping, LO-range tremolo, and stability under random settings.
-- `tests/plugin_tests.cpp` exercises the plugin the way a host does: every common sample rate, blocks larger than promised, bit-exact bypass, state save and restore, mono and stereo layouts, and an editor render.
+- `tests/dsp_tests.cpp` (no JUCE needed) checks the model: VCO ranges, volume taper, sum and difference tones, the bleed levels, square-wave sidebands, that the LPF acts on the wet signal only, JFET harmonics, output clipping, LO-range tremolo, and stability under random settings. For stereo, it checks that each side follows its own controls, that LINK works, that LOCK runs both sides at the left's rate with the right phase (0°, 90° and 180° correlations, plus the LO auto-pan), and that free-running oscillators drift apart.
+- `tests/plugin_tests.cpp` exercises the plugin the way a host does: every common sample rate, blocks larger than promised, bit-exact bypass, state save and restore, mono, stereo and mono → stereo layouts, and editor renders.

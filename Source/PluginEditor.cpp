@@ -14,20 +14,28 @@ namespace Colours
     const juce::Colour panel           { 0xff15241d };
 }
 
-constexpr int kWidth  = 480;
-constexpr int kHeight = 620;
+constexpr int kWidth  = 900;
+constexpr int kHeight = 660;
 
-// Centres of the controls on the enclosure.
-const juce::Point<int> kVolumePos { 92, 214 };
-const juce::Point<int> kMixPos    { 92, 334 };
-const juce::Point<int> kLpfPos    { 92, 454 };
-const juce::Point<int> kFreqPos   { 250, 300 };
-const juce::Point<int> kWavePos   { 392, 210 };
-const juce::Point<int> kRangePos  { 392, 296 };
-const juce::Point<int> kLedPos    { 250, 476 };
-const juce::Point<int> kFootPos   { 380, 500 };
+// The two pedal panels; control positions inside a panel are relative to its top-left.
+const juce::Rectangle<int> kPanels[2] { { 30, 128, 410, 400 }, { 460, 128, 410, 400 } };
+const juce::Point<int> kVolumePos { 62, 76 };
+const juce::Point<int> kMixPos    { 62, 196 };
+const juce::Point<int> kLpfPos    { 62, 316 };
+const juce::Point<int> kFreqPos   { 222, 166 };
+const juce::Point<int> kWavePos   { 340, 76 };
+const juce::Point<int> kRangePos  { 340, 300 };
 constexpr int kSmallKnob = 74;
 constexpr int kBigKnob   = 150;
+
+// Top strip (CV / EXP and stereo controls) and the footer.
+const juce::Point<int> kLinkPos  { 568, 76 };
+const juce::Point<int> kSyncPos  { 712, 76 };
+const juce::Point<int> kPhasePos { 818, 70 };
+const juce::Point<int> kLedPos   { 560, 592 };
+const juce::Point<int> kFootPos  { 790, 590 };
+
+juce::Point<int> inPanel (int side, juce::Point<int> p) { return kPanels[side].getPosition() + p; }
 
 juce::Font printFont (float height, bool bold = true)
 {
@@ -232,41 +240,60 @@ RandyGoatEditor::RandyGoatEditor (RandyGoatProcessor& p)
     : AudioProcessorEditor (&p), processor (p)
 {
     setLookAndFeel (&lnf);
+    auto& s = processor.apvts;
 
-    setupKnob (volume, "VOLUME - output level. Unity gain at noon, lots more above it.");
-    setupKnob (mix,    "MIX - fully dry to fully wet.");
-    setupKnob (lpf,    "LPF - cutoff of the low-pass filter on the modulated signal only.");
-    setupKnob (freq,   "FREQ - oscillator frequency within the LO/HI range.");
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto& side = sides[ch];
+        const juce::String which = ch == 0 ? "LEFT" : "RIGHT";
+        setupKnob (side.volume, which + " VOLUME - output level. Unity gain at noon, lots more above it.");
+        setupKnob (side.mix,    which + " MIX - fully dry to fully wet.");
+        setupKnob (side.lpf,    which + " LPF - cutoff of the low-pass filter on the modulated signal only.");
+        setupKnob (side.freq,   which + " FREQ - oscillator frequency within the LO/HI range.");
+        side.wave.setTooltip (which + " SQ / SI - square or sine wave into the multiplier.");
+        side.range.setTooltip (which + " LO / HI - LO: 0.5 Hz - 45 Hz (tremolo, chop). HI: 18 Hz - 2.4 kHz (bells, tuned intervals).");
+        addAndMakeVisible (side.wave);
+        addAndMakeVisible (side.range);
 
-    waveSwitch.setTooltip ("SQ / SI - square or sine wave into the multiplier.");
-    rangeSwitch.setTooltip ("LO / HI - LO: 0.5 Hz - 45 Hz (tremolo, chop). HI: 18 Hz - 2.4 kHz (bells, tuned intervals).");
-    footSwitch.setTooltip ("Bypass (true bypass). The LED is lit when the effect is on.");
-    addAndMakeVisible (waveSwitch);
-    addAndMakeVisible (rangeSwitch);
-    addAndMakeVisible (footSwitch);
+        side.volumeAtt = std::make_unique<SliderAttachment> (s, ParamIDs::side (ParamIDs::volume, ch), side.volume);
+        side.mixAtt    = std::make_unique<SliderAttachment> (s, ParamIDs::side (ParamIDs::mix, ch), side.mix);
+        side.lpfAtt    = std::make_unique<SliderAttachment> (s, ParamIDs::side (ParamIDs::lpf, ch), side.lpf);
+        side.freqAtt   = std::make_unique<SliderAttachment> (s, ParamIDs::side (ParamIDs::freq, ch), side.freq);
+        side.waveAtt   = std::make_unique<ButtonAttachment> (s, ParamIDs::side (ParamIDs::sine, ch), side.wave);
+        side.rangeAtt  = std::make_unique<ButtonAttachment> (s, ParamIDs::side (ParamIDs::rangeHi, ch), side.range);
+    }
 
     expression.setSliderStyle (juce::Slider::LinearHorizontal);
     expression.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     expression.setPopupDisplayEnabled (true, true, this);
-    expression.setTooltip ("Expression pedal on the CV jack: heel = knob setting, toe = top of the range.");
+    expression.setTooltip ("Expression pedal on the CV jack, for both sides: heel = knob setting, toe = top of the range.");
     addAndMakeVisible (expression);
 
     expTarget.addItemList ({ "OFF", "FREQ", "LPF", "FREQ + LPF" }, 1);
     expTarget.setTooltip ("What the expression pedal sweeps (the internal micro-switches).");
     addAndMakeVisible (expTarget);
 
-    auto& s = processor.apvts;
-    volumeAtt = std::make_unique<SliderAttachment> (s, ParamIDs::volume, volume);
-    mixAtt    = std::make_unique<SliderAttachment> (s, ParamIDs::mix, mix);
-    lpfAtt    = std::make_unique<SliderAttachment> (s, ParamIDs::lpf, lpf);
-    freqAtt   = std::make_unique<SliderAttachment> (s, ParamIDs::freq, freq);
-    expAtt    = std::make_unique<SliderAttachment> (s, ParamIDs::exp, expression);
-    waveAtt   = std::make_unique<ButtonAttachment> (s, ParamIDs::sine, waveSwitch);
-    rangeAtt  = std::make_unique<ButtonAttachment> (s, ParamIDs::rangeHi, rangeSwitch);
-    bypassAtt = std::make_unique<ButtonAttachment> (s, ParamIDs::bypass, footSwitch);
+    linkSwitch.setTooltip ("SPLIT: each side has its own controls. LINK: the right side uses the left side's controls.");
+    syncSwitch.setTooltip ("FREE: two independent oscillators that drift and beat against each other. "
+                           "LOCK: the right oscillator follows the left one's frequency, offset by PHASE.");
+    addAndMakeVisible (linkSwitch);
+    addAndMakeVisible (syncSwitch);
+
+    setupKnob (phase, "PHASE - the right oscillator's phase offset from the left when locked. "
+                      "180 deg: opposite polarity. 90 deg on LO: an auto-panner.");
+
+    footSwitch.setTooltip ("Bypass (true bypass) for both sides. The LED is lit when the effect is on.");
+    addAndMakeVisible (footSwitch);
+
+    expAtt       = std::make_unique<SliderAttachment> (s, ParamIDs::exp, expression);
+    phaseAtt     = std::make_unique<SliderAttachment> (s, ParamIDs::phase, phase);
+    linkAtt      = std::make_unique<ButtonAttachment> (s, ParamIDs::link, linkSwitch);
+    syncAtt      = std::make_unique<ButtonAttachment> (s, ParamIDs::sync, syncSwitch);
+    bypassAtt    = std::make_unique<ButtonAttachment> (s, ParamIDs::bypass, footSwitch);
     expTargetAtt = std::make_unique<ComboAttachment> (s, ParamIDs::expDest, expTarget);
 
     setSize (kWidth, kHeight);
+    updateEnablement();
     timerCallback();
     startTimerHz (20);
 }
@@ -288,29 +315,62 @@ void RandyGoatEditor::setupKnob (juce::Slider& s, const juce::String& tooltip)
     addAndMakeVisible (s);
 }
 
+void RandyGoatEditor::updateEnablement()
+{
+    // LINK: the right side's controls do nothing, so grey them out.
+    // LOCK: the right FREQ and LO/HI do nothing (the left oscillator sets the rate).
+    auto& r = sides[1];
+    for (juce::Component* c : { (juce::Component*) &r.volume, (juce::Component*) &r.mix, (juce::Component*) &r.lpf, (juce::Component*) &r.wave })
+    {
+        c->setEnabled (! linked);
+        c->setAlpha (linked ? 0.35f : 1.0f);
+    }
+    const bool rateActive = ! linked && ! locked;
+    for (juce::Component* c : { (juce::Component*) &r.freq, (juce::Component*) &r.range })
+    {
+        c->setEnabled (rateActive);
+        c->setAlpha (rateActive ? 1.0f : 0.35f);
+    }
+    phase.setEnabled (locked);
+    phase.setAlpha (locked ? 1.0f : 0.4f);
+}
+
 void RandyGoatEditor::timerCallback()
 {
-    const auto hz = processor.displayOscHz.load();
-    juce::String text;
-    if (hz >= 1000.0f)     text = juce::String (hz / 1000.0f, 2) + " kHz";
-    else if (hz >= 100.0f) text = juce::String (juce::roundToInt (hz)) + " Hz";
-    else if (hz >= 10.0f)  text = juce::String (hz, 1) + " Hz";
-    else                   text = juce::String (hz, 2) + " Hz";
+    bool changed = false;
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto hz = processor.displayOscHz[ch].load();
+        juce::String text;
+        if (hz >= 1000.0f)     text = juce::String (hz / 1000.0f, 2) + " kHz";
+        else if (hz >= 100.0f) text = juce::String (juce::roundToInt (hz)) + " Hz";
+        else if (hz >= 10.0f)  text = juce::String (hz, 1) + " Hz";
+        else                   text = juce::String (hz, 2) + " Hz";
+        changed = changed || text != sides[ch].readout;
+        sides[ch].readout = text;
+    }
 
     const bool on = ! footSwitch.getToggleState();
-    if (text != readout || on != ledOn)
+    const bool nowLinked = linkSwitch.getToggleState();
+    const bool nowLocked = syncSwitch.getToggleState();
+    if (on != ledOn || nowLinked != linked || nowLocked != locked)
     {
-        readout = text;
         ledOn = on;
-        repaint();
+        linked = nowLinked;
+        locked = nowLocked;
+        updateEnablement();
+        changed = true;
     }
+
+    if (changed)
+        repaint();
 }
 
 void RandyGoatEditor::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
 
-    // Background behind the enclosure.
     g.fillAll (juce::Colour (0xff0d0f0e));
 
     // Enclosure.
@@ -327,40 +387,74 @@ void RandyGoatEditor::paint (juce::Graphics& g)
                     juce::Point<float> (box.getX() + 22, box.getBottom() - 22), juce::Point<float> (box.getRight() - 22, box.getBottom() - 22) })
         drawScrew (g, p);
 
-    // CV strip along the top edge, where the jacks are.
-    const auto strip = juce::Rectangle<float> (40.0f, 34.0f, (float) kWidth - 80.0f, 70.0f);
+    // Top strip: CV / EXP on the left, the stereo controls on the right.
+    const auto strip = juce::Rectangle<float> (40.0f, 30.0f, (float) kWidth - 80.0f, 84.0f);
     g.setColour (Colours::panel.withAlpha (0.7f));
     g.fillRoundedRectangle (strip, 8.0f);
     g.setColour (Colours::inkDim.withAlpha (0.5f));
     g.drawRoundedRectangle (strip, 8.0f, 1.0f);
+    g.drawVerticalLine (488, strip.getY() + 10.0f, strip.getBottom() - 10.0f);
+
     g.setColour (Colours::ink);
     g.setFont (printFont (11.0f));
-    g.drawText ("CV / EXP", strip.withTrimmedLeft (14.0f).withHeight (24.0f).translated (0.0f, 4.0f), juce::Justification::centredLeft);
+    g.drawText ("CV / EXP", juce::Rectangle<float> (54.0f, 38.0f, 120.0f, 20.0f), juce::Justification::centredLeft);
     g.setColour (Colours::inkDim);
     g.setFont (printFont (9.0f, false));
-    g.drawText ("HEEL", juce::Rectangle<float> (60.0f, 82.0f, 60.0f, 14.0f), juce::Justification::centredLeft);
-    g.drawText ("TOE", juce::Rectangle<float> (232.0f, 82.0f, 60.0f, 14.0f), juce::Justification::centredRight);
-    g.drawText ("TARGET", juce::Rectangle<float> (310.0f, 38.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("HEEL", juce::Rectangle<float> (60.0f, 94.0f, 60.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText ("TOE", juce::Rectangle<float> (242.0f, 94.0f, 60.0f, 14.0f), juce::Justification::centredRight);
+    g.drawText ("TARGET", juce::Rectangle<float> (322.0f, 42.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
 
-    // Knob legends.
-    drawLabel (g, "VOLUME", kVolumePos.translated (0, kSmallKnob / 2 + 12));
-    drawLabel (g, "MIX",    kMixPos.translated (0, kSmallKnob / 2 + 12));
-    drawLabel (g, "LPF",    kLpfPos.translated (0, kSmallKnob / 2 + 12));
-    drawLabel (g, "FREQ",   kFreqPos.translated (0, kBigKnob / 2 + 14), 14.0f);
+    drawLabel (g, "CONTROLS", kLinkPos.translated (0, -28), 9.0f, Colours::inkDim);
+    drawLabel (g, "SPLIT", kLinkPos.translated (-50, 0), 10.0f);
+    drawLabel (g, "LINK",  kLinkPos.translated (46, 0), 10.0f);
+    drawLabel (g, "OSC SYNC", kSyncPos.translated (0, -28), 9.0f, Colours::inkDim);
+    drawLabel (g, "FREE", kSyncPos.translated (-48, 0), 10.0f);
+    drawLabel (g, "LOCK", kSyncPos.translated (48, 0), 10.0f);
+    drawLabel (g, "PHASE", kPhasePos.translated (0, 34), 9.0f, locked ? Colours::ink : Colours::inkDim);
 
-    // Oscillator readout under FREQ.
-    const auto readoutBox = juce::Rectangle<float> (112.0f, 24.0f).withCentre (kFreqPos.translated (0, kBigKnob / 2 + 40).toFloat());
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (readoutBox, 5.0f);
-    g.setColour (juce::Colour (0xffffb347));
-    g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::bold)));
-    g.drawText (readout, readoutBox, juce::Justification::centred);
+    // The two pedal panels.
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto panel = kPanels[ch].toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.16f));
+        g.fillRoundedRectangle (panel, 12.0f);
+        g.setColour (Colours::inkDim.withAlpha (0.35f));
+        g.drawRoundedRectangle (panel, 12.0f, 1.0f);
 
-    // Switch legends.
-    drawLabel (g, "SQ", kWavePos.translated (-38, 0), 11.0f);
-    drawLabel (g, "SI", kWavePos.translated (38, 0), 11.0f);
-    drawLabel (g, "LO", kRangePos.translated (-38, 0), 11.0f);
-    drawLabel (g, "HI", kRangePos.translated (38, 0), 11.0f);
+        g.setColour (Colours::ink);
+        g.setFont (printFont (13.0f));
+        g.drawText (ch == 0 ? "L" : "R", panel.withSize (40.0f, 26.0f).translated (12.0f, 8.0f), juce::Justification::centredLeft);
+
+        const float dim = (ch == 1 && linked) ? 0.4f : 1.0f;
+        const float rateDim = (ch == 1 && (linked || locked)) ? 0.4f : 1.0f;
+        const auto ink = Colours::ink.withMultipliedAlpha (dim);
+
+        drawLabel (g, "VOLUME", inPanel (ch, kVolumePos.translated (0, kSmallKnob / 2 + 12)), 12.0f, ink);
+        drawLabel (g, "MIX",    inPanel (ch, kMixPos.translated (0, kSmallKnob / 2 + 12)), 12.0f, ink);
+        drawLabel (g, "LPF",    inPanel (ch, kLpfPos.translated (0, kSmallKnob / 2 + 12)), 12.0f, ink);
+        drawLabel (g, "FREQ",   inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 14)), 14.0f, Colours::ink.withMultipliedAlpha (rateDim));
+
+        drawLabel (g, "SQ", inPanel (ch, kWavePos.translated (-38, 0)), 11.0f, ink);
+        drawLabel (g, "SI", inPanel (ch, kWavePos.translated (38, 0)), 11.0f, ink);
+        drawLabel (g, "LO", inPanel (ch, kRangePos.translated (-38, 0)), 11.0f, Colours::ink.withMultipliedAlpha (rateDim));
+        drawLabel (g, "HI", inPanel (ch, kRangePos.translated (38, 0)), 11.0f, Colours::ink.withMultipliedAlpha (rateDim));
+
+        // Oscillator readout.
+        const auto readoutBox = juce::Rectangle<float> (112.0f, 24.0f).withCentre (inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 42)).toFloat());
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRoundedRectangle (readoutBox, 5.0f);
+        g.setColour (juce::Colour (0xffffb347));
+        g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::bold)));
+        g.drawText (sides[ch].readout, readoutBox, juce::Justification::centred);
+
+        if (ch == 1 && (linked || locked))
+        {
+            juce::String note = linked && locked ? "LINKED + LOCKED TO L" : linked ? "LINKED TO L" : "LOCKED TO L";
+            if (locked)
+                note << "  " << juce::roundToInt (phase.getValue()) << juce::String::fromUTF8 ("\xc2\xb0");
+            drawLabel (g, note, inPanel (ch, kFreqPos.translated (0, kBigKnob / 2 + 72)), 10.0f, Colours::ledRed.brighter (0.4f));
+        }
+    }
 
     // LED.
     const auto led = kLedPos.toFloat();
@@ -379,10 +473,10 @@ void RandyGoatEditor::paint (juce::Graphics& g)
     // Name plate.
     g.setColour (Colours::ink);
     g.setFont (printFont (26.0f));
-    g.drawText ("RANDYGOAT", juce::Rectangle<int> (40, 530, 240, 30), juce::Justification::centredLeft);
+    g.drawText ("RANDYGOAT", juce::Rectangle<int> (44, 566, 300, 30), juce::Justification::centredLeft);
     g.setColour (Colours::inkDim);
     g.setFont (printFont (11.0f, false));
-    g.drawText ("RING MODULATOR  -  RM", juce::Rectangle<int> (42, 560, 240, 16), juce::Justification::centredLeft);
+    g.drawText ("STEREO RING MODULATOR", juce::Rectangle<int> (46, 596, 300, 16), juce::Justification::centredLeft);
 }
 
 void RandyGoatEditor::resized()
@@ -392,14 +486,21 @@ void RandyGoatEditor::resized()
         c.setBounds (juce::Rectangle<int> (size, size).withCentre (centre));
     };
 
-    place (volume, kVolumePos, kSmallKnob);
-    place (mix,    kMixPos,    kSmallKnob);
-    place (lpf,    kLpfPos,    kSmallKnob);
-    place (freq,   kFreqPos,   kBigKnob);
-    place (waveSwitch,  kWavePos,  48);
-    place (rangeSwitch, kRangePos, 48);
-    place (footSwitch,  kFootPos,  88);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        auto& side = sides[ch];
+        place (side.volume, inPanel (ch, kVolumePos), kSmallKnob);
+        place (side.mix,    inPanel (ch, kMixPos),    kSmallKnob);
+        place (side.lpf,    inPanel (ch, kLpfPos),    kSmallKnob);
+        place (side.freq,   inPanel (ch, kFreqPos),   kBigKnob);
+        place (side.wave,   inPanel (ch, kWavePos),   48);
+        place (side.range,  inPanel (ch, kRangePos),  48);
+    }
 
-    expression.setBounds (60, 56, 232, 28);
-    expTarget.setBounds (310, 56, 130, 26);
+    expression.setBounds (60, 66, 242, 28);
+    expTarget.setBounds (322, 60, 130, 26);
+    place (linkSwitch, kLinkPos, 48);
+    place (syncSwitch, kSyncPos, 48);
+    place (phase, kPhasePos, 54);
+    place (footSwitch, kFootPos, 88);
 }

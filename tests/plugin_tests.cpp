@@ -18,7 +18,7 @@ void check (bool ok, const char* what, double value = 0.0)
     if (! ok) ++failures;
 }
 
-void setParam (juce::AudioProcessor& p, const char* id, float normalised)
+void setParam (juce::AudioProcessor& p, const juce::String& id, float normalised)
 {
     for (auto* param : p.getParameters())
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (param))
@@ -97,15 +97,18 @@ int main (int argc, char** argv)
     // State round trip.
     {
         std::unique_ptr<juce::AudioProcessor> a (createPluginFilter()), b (createPluginFilter());
-        setParam (*a, ParamIDs::freq, 0.123f);
-        setParam (*a, ParamIDs::rangeHi, 0.0f);
+        setParam (*a, ParamIDs::side (ParamIDs::freq, 1), 0.123f);
+        setParam (*a, ParamIDs::side (ParamIDs::rangeHi, 0), 0.0f);
         setParam (*a, ParamIDs::expDest, 1.0f);
+        setParam (*a, ParamIDs::sync, 1.0f);
         juce::MemoryBlock state;
         a->getStateInformation (state);
         b->setStateInformation (state.getData(), (int) state.getSize());
         auto& apvts = dynamic_cast<RandyGoatProcessor&> (*b).apvts;
-        check (std::abs (apvts.getRawParameterValue (ParamIDs::freq)->load() - 0.123f) < 1e-4f
-                   && apvts.getRawParameterValue (ParamIDs::rangeHi)->load() < 0.5f
+        check (std::abs (apvts.getRawParameterValue (ParamIDs::side (ParamIDs::freq, 1))->load() - 0.123f) < 1e-4f
+                   && apvts.getRawParameterValue (ParamIDs::side (ParamIDs::freq, 0))->load() > 0.499f
+                   && apvts.getRawParameterValue (ParamIDs::side (ParamIDs::rangeHi, 0))->load() < 0.5f
+                   && apvts.getRawParameterValue (ParamIDs::sync)->load() > 0.5f
                    && (int) apvts.getRawParameterValue (ParamIDs::expDest)->load() == 3,
                "state save / restore round trip");
     }
@@ -113,13 +116,14 @@ int main (int argc, char** argv)
     // Bus layouts.
     {
         std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
-        juce::AudioProcessor::BusesLayout mono, stereo, mixed;
-        mono.inputBuses.add (juce::AudioChannelSet::mono());     mono.outputBuses.add (juce::AudioChannelSet::mono());
-        stereo.inputBuses.add (juce::AudioChannelSet::stereo()); stereo.outputBuses.add (juce::AudioChannelSet::stereo());
-        mixed.inputBuses.add (juce::AudioChannelSet::mono());    mixed.outputBuses.add (juce::AudioChannelSet::stereo());
+        juce::AudioProcessor::BusesLayout mono, stereo, monoToStereo, stereoToMono;
+        mono.inputBuses.add (juce::AudioChannelSet::mono());           mono.outputBuses.add (juce::AudioChannelSet::mono());
+        stereo.inputBuses.add (juce::AudioChannelSet::stereo());       stereo.outputBuses.add (juce::AudioChannelSet::stereo());
+        monoToStereo.inputBuses.add (juce::AudioChannelSet::mono());   monoToStereo.outputBuses.add (juce::AudioChannelSet::stereo());
+        stereoToMono.inputBuses.add (juce::AudioChannelSet::stereo()); stereoToMono.outputBuses.add (juce::AudioChannelSet::mono());
         check (p->checkBusesLayoutSupported (mono) && p->checkBusesLayoutSupported (stereo)
-                   && ! p->checkBusesLayoutSupported (mixed),
-               "layouts: mono and stereo supported");
+                   && p->checkBusesLayoutSupported (monoToStereo) && ! p->checkBusesLayoutSupported (stereoToMono),
+               "layouts: mono, stereo, mono -> stereo");
 
         // Mono instance actually processes.
         p->setBusesLayout (mono);
@@ -134,6 +138,40 @@ int main (int argc, char** argv)
             peak = juce::jmax (peak, buf.getMagnitude (0, 0, 128));
         }
         check (peak > 0.01f && std::isfinite (peak), "mono layout processes", peak);
+    }
+
+
+    // Stereo: separate controls reach each side; mono input feeds both sides.
+    {
+        const double fs = 48000.0;
+        std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
+        juce::AudioProcessor::BusesLayout monoToStereo;
+        monoToStereo.inputBuses.add (juce::AudioChannelSet::mono());
+        monoToStereo.outputBuses.add (juce::AudioChannelSet::stereo());
+        p->setBusesLayout (monoToStereo);
+        p->prepareToPlay (fs, 256);
+        setParam (*p, ParamIDs::side (ParamIDs::mix, 1), 0.0f);   // right fully dry, left fully wet
+
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer midi;
+        double errDry = 0.0, wetRms = 0.0;
+        const int lat = p->getLatencySamples();
+        for (int k = 0; k < 100; ++k)
+        {
+            buf.clear();
+            for (int i = 0; i < 256; ++i)
+                buf.setSample (0, i, 0.1f * std::sin ((float) (juce::MathConstants<double>::twoPi * 440.0 * (k * 256 + i) / fs)));
+            p->processBlock (buf, midi);
+            if (k < 50) continue;
+            for (int i = 0; i < 256; ++i)
+            {
+                const float expected = 0.1f * std::sin ((float) (juce::MathConstants<double>::twoPi * 440.0 * (k * 256 + i - lat) / fs));
+                errDry = juce::jmax (errDry, (double) std::abs (buf.getSample (1, i) - expected));
+                wetRms += (double) buf.getSample (0, i) * buf.getSample (0, i);
+            }
+        }
+        check (errDry < 0.01, "mono -> stereo: right side (dry) carries the mono input (max err)", errDry);
+        check (wetRms > 0.0, "  ...while left is processed separately", wetRms);
     }
 
     // Editor render.
@@ -152,6 +190,22 @@ int main (int argc, char** argv)
             juce::FileOutputStream os (f);
             juce::PNGImageFormat().writeImageToStream (img, os);
             std::printf ("editor image: %s\n", f.getFullPathName().toRawUTF8());
+        }
+
+        // A second render with LINK and LOCK on, to check the right side greys out.
+        if (argc > 2)
+        {
+            std::unique_ptr<juce::AudioProcessor> p2 (createPluginFilter());
+            setParam (*p2, ParamIDs::link, 1.0f);
+            setParam (*p2, ParamIDs::sync, 1.0f);
+            std::unique_ptr<juce::AudioProcessorEditor> ed2 (p2->createEditorAndMakeActive());
+            check (ed2 != nullptr, "editor with LINK + LOCK renders");
+            auto img2 = ed2->createComponentSnapshot (ed2->getLocalBounds(), true, 1.0f);
+            ed2.reset();
+            juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
+            f.deleteFile();
+            juce::FileOutputStream os (f);
+            juce::PNGImageFormat().writeImageToStream (img2, os);
         }
         ed.reset();
     }

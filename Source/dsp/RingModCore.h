@@ -8,6 +8,8 @@
 //                                        ^
 //                     VCO (sine, or a comparator square derived from it)
 //
+// The plugin is stereo: two complete circuits (see Voice and RingModCore below).
+//
 // This header has no JUCE dependency so it can be tested on its own. It runs at
 // whatever rate it is prepared with; the plugin runs it oversampled.
 // Internally, signals are in "volts": 1.0 full scale = 1 V, which is roughly
@@ -74,16 +76,28 @@ inline double applyExpression (double knobPos, double exp) noexcept
 }
 
 //==============================================================================
+/** One side's controls: the pedal's knobs and switches. */
+struct ChannelParams
+{
+    float freq    = 0.5f;   // FREQ knob, 0..1
+    bool  rangeHi = true;   // LO/HI switch
+    bool  sine    = true;   // SQ/SI switch
+    float lpf     = 1.0f;   // LPF knob, 0..1
+    float mix     = 1.0f;   // MIX knob, 0 = dry, 1 = wet
+    float volume  = 0.5f;   // VOLUME knob, unity at 0.5
+};
+
+/** How the right oscillator relates to the left one. */
+enum class OscSync { free = 0, lock };
+
 struct Params
 {
-    float   freq     = 0.5f;   // FREQ knob, 0..1
-    bool    rangeHi  = true;   // LO/HI switch
-    bool    sine     = true;   // SQ/SI switch
-    float   lpf      = 1.0f;   // LPF knob, 0..1
-    float   mix      = 1.0f;   // MIX knob, 0 = dry, 1 = wet
-    float   volume   = 0.5f;   // VOLUME knob, unity at 0.5
-    float   exp      = 0.0f;   // expression pedal position, 0..1
+    ChannelParams ch[2];                  // [0] = left, [1] = right
+    float   exp      = 0.0f;              // expression pedal position, 0..1 (drives both sides)
     ExpDest expDest  = ExpDest::off;
+    bool    link     = false;             // right side uses the left side's controls
+    OscSync sync     = OscSync::free;     // lock: right VCO follows the left VCO's frequency and phase
+    float   phaseDeg = 90.0f;             // right VCO's phase offset from the left when locked
 };
 
 //==============================================================================
@@ -142,29 +156,53 @@ inline double polyBlep (double t, double dt) noexcept
 class Vco
 {
 public:
-    void prepare (double sampleRate) noexcept
+    /** seed: this VCO's drift; tolerance: its calibration error (e.g. 0.004 = +0.4 %),
+        as with two real oscillators built from 1 % parts. */
+    void prepare (double sampleRate, uint32_t seed = 0x1234567u, double tolerance = 0.0) noexcept
     {
         fs = sampleRate;
+        trim = 1.0 + tolerance;
         phase = 0.0;
+        lastPhase = 0.0;
+        lastInc = 0.0;
+        noise.state = seed;
         driftLp = 0.0;
         driftCoeff = 1.0 - std::exp (-kTwoPi * 0.25 / fs);    // drift wanders below ~0.25 Hz
         slewCoeff  = 1.0 - std::exp (-kTwoPi * 30000.0 / fs); // comparator / op-amp slew
+        pllCoeff   = 1.0 - std::exp (-1.0 / (0.015 * fs));    // phase lock settles in ~15 ms
         squareState = 0.0;
     }
 
-    /** Returns the sine and square for this sample; advances the phase. */
+    /** Free-running: renders this sample and advances by the frequency (plus drift). */
     void next (double freqHz, double& sineOut, double& squareOut) noexcept
     {
-        // Analogue drift: about +/-0.3 % (5 cents), slowly wandering.
+        // Analogue drift: about +/-0.3 % (5 cents), slowly wandering. Each VCO drifts on its own.
         driftLp += driftCoeff * (noise.next() * 60.0 - driftLp);
         const double drift = std::clamp (driftLp, -1.0, 1.0) * 0.003;
+        step (std::min (freqHz * trim * (1.0 + drift) / fs, 0.45), sineOut, squareOut);
+    }
 
-        const double dt = std::min (freqHz * (1.0 + drift) / fs, 0.45);
+    /** Locked to another VCO: runs at its rate, and pulls its own phase onto the
+        master's phase plus an offset (0..1 of a cycle). A small phase-locked loop
+        makes engaging the lock, or changing the offset, a glide rather than a jump. */
+    void nextLocked (const Vco& master, double offset, double& sineOut, double& squareOut) noexcept
+    {
+        double err = master.lastPhase + offset - phase;
+        err -= std::floor (err + 0.5);   // wrap into [-0.5, 0.5)
+        step (std::clamp (master.lastInc + err * pllCoeff, -0.45, 0.45), sineOut, squareOut);
+    }
 
+    double getPhase() const noexcept { return phase; }
+
+private:
+    /** Renders the waveforms at the current phase, then advances by inc (cycles per sample). */
+    void step (double inc, double& sineOut, double& squareOut) noexcept
+    {
         const double s = std::sin (kTwoPi * phase);
         // A sine shaper is never perfect: about -56 dB of 2nd and 3rd harmonic.
         sineOut = s + 0.0016 * (2.0 * s * s - 1.0) - 0.0021 * (4.0 * s * s * s - 3.0 * s);
 
+        const double dt = std::max (std::abs (inc), 1.0e-9);
         double sq = phase < 0.5 ? 1.0 : -1.0;
         sq += polyBlep (phase, dt);
         double t2 = phase + 0.5;
@@ -173,16 +211,16 @@ public:
         squareState += slewCoeff * (sq - squareState);
         squareOut = squareState;
 
-        phase += dt;
-        if (phase >= 1.0) phase -= 1.0;
+        lastPhase = phase;
+        lastInc = inc;
+        phase += inc;
+        phase -= std::floor (phase);
     }
 
-    double getPhase() const noexcept { return phase; }
-
-private:
-    double fs = 48000.0, phase = 0.0;
+    double fs = 48000.0, phase = 0.0, trim = 1.0;
+    double lastPhase = 0.0, lastInc = 0.0;
     double driftLp = 0.0, driftCoeff = 0.0;
-    double slewCoeff = 1.0, squareState = 0.0;
+    double slewCoeff = 1.0, squareState = 0.0, pllCoeff = 0.0;
     Lcg noise;
 };
 
@@ -263,94 +301,143 @@ inline double multiplier (double x, double carrier) noexcept
 }
 
 //==============================================================================
-/** The whole pedal. One VCO is shared by every channel (the pedal is mono; a
-    stereo instance runs two signal paths from one oscillator). */
-class RingModCore
+/** One side of the stereo pedal: a complete pedal circuit with its own VCO. */
+class Voice
 {
 public:
-    static constexpr double kFilterQ = 0.75;
-
-    void prepare (double sampleRate, int numChannels)
+    void prepare (double sampleRate, uint32_t seed, double tolerance)
     {
         fs = sampleRate;
-        vco.prepare (fs);
+        vco.prepare (fs, seed, tolerance);
+        inputCoupling.prepare (3.0, fs);   // input coupling capacitor
+        jfetDc.prepare (8.0, fs);          // drain coupling capacitor
+        outputCoupling.prepare (4.0, fs);  // output coupling capacitor
+        filter.reset();
 
-        channels.assign (static_cast<size_t> (std::max (numChannels, 1)), Channel {});
-        for (auto& ch : channels)
-        {
-            ch.inputCoupling.prepare (3.0, fs);   // input coupling capacitor
-            ch.jfetDc.prepare (8.0, fs);          // drain coupling capacitor
-            ch.outputCoupling.prepare (4.0, fs);  // output coupling capacitor
-            ch.filter.reset();
-        }
-
-        logFreqSmooth.setTime (0.03, fs);
-        logLpfSmooth .setTime (0.03, fs);
-        mixSmooth    .setTime (0.02, fs);
-        volSmooth    .setTime (0.02, fs);
-        shapeSmooth  .setTime (0.004, fs);
+        logFreq.setTime (0.03, fs);
+        logLpf .setTime (0.03, fs);
+        mix    .setTime (0.02, fs);
+        vol    .setTime (0.02, fs);
+        shape  .setTime (0.004, fs);
         primed = false;
     }
 
-    void setParams (const Params& p) noexcept { params = p; }
-
-    /** Current effective values, for display. */
-    double getOscHz() const noexcept { return std::exp (logFreqSmooth.value); }
-    double getLpfHz() const noexcept { return std::exp (logLpfSmooth.value); }
-
-    /** In-place processing of numSamples samples on each channel. */
-    template <typename Sample>
-    void process (Sample* const* data, int numChannels, int numSamples) noexcept
+    /** Sets this block's targets from the knobs (expression already applied). */
+    void setTargets (const ChannelParams& p, const Params& global) noexcept
     {
-        const bool expOsc = params.expDest == ExpDest::osc || params.expDest == ExpDest::both;
-        const bool expLpf = params.expDest == ExpDest::lpf || params.expDest == ExpDest::both;
+        const bool expOsc = global.expDest == ExpDest::osc || global.expDest == ExpDest::both;
+        const bool expLpf = global.expDest == ExpDest::lpf || global.expDest == ExpDest::both;
 
-        const double freqPos = expOsc ? applyExpression (params.freq, params.exp) : params.freq;
-        const double lpfPos  = expLpf ? applyExpression (params.lpf,  params.exp) : params.lpf;
-
-        const double targetLogFreq = std::log (oscFreqHz (freqPos, params.rangeHi));
-        const double targetLogLpf  = std::log (lpfFreqHz (lpfPos));
-        const double targetMix     = std::clamp (static_cast<double> (params.mix), 0.0, 1.0);
-        const double targetVol     = volumeGain (params.volume);
-        const double targetShape   = params.sine ? 1.0 : 0.0;
+        tLogFreq = std::log (oscFreqHz (expOsc ? applyExpression (p.freq, global.exp) : p.freq, p.rangeHi));
+        tLogLpf  = std::log (lpfFreqHz (expLpf ? applyExpression (p.lpf, global.exp) : p.lpf));
+        tMix     = std::clamp (static_cast<double> (p.mix), 0.0, 1.0);
+        tVol     = volumeGain (p.volume);
+        tShape   = p.sine ? 1.0 : 0.0;
 
         if (! primed)
         {
-            logFreqSmooth.reset (targetLogFreq);
-            logLpfSmooth .reset (targetLogLpf);
-            mixSmooth    .reset (targetMix);
-            volSmooth    .reset (targetVol);
-            shapeSmooth  .reset (targetShape);
+            logFreq.reset (tLogFreq);
+            logLpf .reset (tLogLpf);
+            mix    .reset (tMix);
+            vol    .reset (tVol);
+            shape  .reset (tShape);
             primed = true;
         }
+    }
 
-        const int nCh = std::min (numChannels, static_cast<int> (channels.size()));
+    /** Advances the controls and the VCO by one sample. With a master, the VCO is
+        phase-locked to it; this voice's FREQ glide then tracks the master's so that
+        releasing the lock glides back to its own setting. */
+    void tick (const Voice* master, double phaseOffset) noexcept
+    {
+        double sine = 0.0, square = 0.0;
+        if (master != nullptr)
+        {
+            logFreq.reset (master->logFreq.value);
+            vco.nextLocked (master->vco, phaseOffset, sine, square);
+        }
+        else
+        {
+            vco.next (std::exp (logFreq.next (tLogFreq)), sine, square);
+        }
+
+        const double sh = shape.next (tShape);
+        carrier = sh * sine + (1.0 - sh) * square;
+        coeffs  = OtaLowPass::makeCoeffs (std::exp (logLpf.next (tLogLpf)), fs, kFilterQ);
+        curMix  = mix.next (tMix);
+        curVol  = vol.next (tVol);
+    }
+
+    /** The audio path for one sample, using the state from tick(). */
+    double process (double in) noexcept
+    {
+        const double buffered = jfetDc.process (jfetStage (inputCoupling.process (in)));
+        const double wet      = filter.process (multiplier (buffered, carrier), coeffs);
+        const double mixed    = buffered * (1.0 - curMix) + wet * curMix;
+        return outputCoupling.process (outputStage (mixed * curVol));
+    }
+
+    double getOscHz() const noexcept { return std::exp (logFreq.value); }
+    double getLpfHz() const noexcept { return std::exp (logLpf.value); }
+
+    static constexpr double kFilterQ = 0.75;
+
+private:
+    double fs = 48000.0;
+    Vco vco;
+    DcBlocker inputCoupling, jfetDc, outputCoupling;
+    OtaLowPass filter;
+    Smoother logFreq, logLpf, mix, vol, shape;
+    double tLogFreq = 0, tLogLpf = 0, tMix = 0, tVol = 0, tShape = 0;
+    double carrier = 0, curMix = 0, curVol = 0;
+    OtaLowPass::Coeffs coeffs;
+    bool primed = false;
+};
+
+//==============================================================================
+/** The stereo pedal: two complete circuits, left and right, each with its own
+    controls and VCO. LINK makes the right side use the left side's controls;
+    OSC SYNC (lock) makes the right VCO follow the left one in frequency, at a
+    chosen phase offset. A mono instance runs the left side only. */
+class RingModCore
+{
+public:
+    void prepare (double sampleRate, int /*numChannels*/)
+    {
+        fs = sampleRate;
+        // Two VCOs never match: each drifts on its own and is calibrated slightly off.
+        // Free-running at the same setting they beat slowly against each other.
+        voices[0].prepare (fs, 0x1234567u, -0.004);
+        voices[1].prepare (fs, 0x89abcdeu, +0.004);
+    }
+
+    void setParams (const Params& p) noexcept
+    {
+        params = p;
+        voices[0].setTargets (p.ch[0], p);
+        voices[1].setTargets (p.link ? p.ch[0] : p.ch[1], p);
+    }
+
+    double getOscHz (int ch) const noexcept { return voices[ch & 1].getOscHz(); }
+    double getLpfHz (int ch) const noexcept { return voices[ch & 1].getLpfHz(); }
+
+    /** In-place processing; numChannels is 1 (left only) or 2. */
+    template <typename Sample>
+    void process (Sample* const* data, int numChannels, int numSamples) noexcept
+    {
+        const bool stereo  = numChannels > 1;
+        const bool locked  = params.sync == OscSync::lock;
+        const double offset = static_cast<double> (params.phaseDeg) / 360.0;
 
         for (int i = 0; i < numSamples; ++i)
         {
-            const double f     = std::exp (logFreqSmooth.next (targetLogFreq));
-            const double fc    = std::exp (logLpfSmooth.next (targetLogLpf));
-            const double mix   = mixSmooth.next (targetMix);
-            const double vol   = volSmooth.next (targetVol);
-            const double shape = shapeSmooth.next (targetShape);
+            voices[0].tick (nullptr, 0.0);
+            data[0][i] = static_cast<Sample> (voices[0].process (static_cast<double> (data[0][i])));
 
-            double sine = 0.0, square = 0.0;
-            vco.next (f, sine, square);
-            const double carrier = shape * sine + (1.0 - shape) * square;
-
-            const auto coeffs = OtaLowPass::makeCoeffs (fc, fs, kFilterQ);
-
-            for (int c = 0; c < nCh; ++c)
+            if (stereo)
             {
-                auto& ch = channels[static_cast<size_t> (c)];
-                const double in = static_cast<double> (data[c][i]);
-
-                const double buffered = ch.jfetDc.process (jfetStage (ch.inputCoupling.process (in)));
-                const double wet      = ch.filter.process (multiplier (buffered, carrier), coeffs);
-                const double mixed    = buffered * (1.0 - mix) + wet * mix;
-                const double out      = ch.outputCoupling.process (outputStage (mixed * vol));
-
-                data[c][i] = static_cast<Sample> (out);
+                voices[1].tick (locked ? &voices[0] : nullptr, offset);
+                data[1][i] = static_cast<Sample> (voices[1].process (static_cast<double> (data[1][i])));
             }
         }
     }
@@ -358,18 +445,9 @@ public:
     double getSampleRate() const noexcept { return fs; }
 
 private:
-    struct Channel
-    {
-        DcBlocker inputCoupling, jfetDc, outputCoupling;
-        OtaLowPass filter;
-    };
-
     double fs = 48000.0;
     Params params;
-    Vco vco;
-    std::vector<Channel> channels;
-    Smoother logFreqSmooth, logLpfSmooth, mixSmooth, volSmooth, shapeSmooth;
-    bool primed = false;
+    Voice voices[2];
 };
 
 } // namespace rg

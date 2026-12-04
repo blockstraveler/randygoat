@@ -7,15 +7,23 @@
 
 namespace ParamIDs
 {
+    // Per side: the id plus "_l" or "_r" (see ParamIDs::side).
     inline constexpr auto freq    = "freq";
     inline constexpr auto rangeHi = "range_hi";
     inline constexpr auto sine    = "wave_sine";
     inline constexpr auto lpf     = "lpf";
     inline constexpr auto mix     = "mix";
     inline constexpr auto volume  = "volume";
+
+    // Global.
     inline constexpr auto exp     = "exp";
     inline constexpr auto expDest = "exp_dest";
+    inline constexpr auto link    = "link";
+    inline constexpr auto sync    = "osc_sync";
+    inline constexpr auto phase   = "sync_phase";
     inline constexpr auto bypass  = "bypass";
+
+    inline juce::String side (const char* base, int ch) { return juce::String (base) + (ch == 0 ? "_l" : "_r"); }
 }
 
 class RandyGoatProcessor final : public juce::AudioProcessor
@@ -52,7 +60,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
     /** Effective oscillator and filter frequencies, for the editor's readout. */
-    std::atomic<float> displayOscHz { 0.0f }, displayLpfHz { 0.0f };
+    std::atomic<float> displayOscHz[2] {}, displayLpfHz[2] {};
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -66,14 +74,21 @@ private:
     juce::SmoothedValue<float> bypassFade;
     int latency = 0;
 
-    std::atomic<float>* pFreq = nullptr;
-    std::atomic<float>* pRangeHi = nullptr;
-    std::atomic<float>* pSine = nullptr;
-    std::atomic<float>* pLpf = nullptr;
-    std::atomic<float>* pMix = nullptr;
-    std::atomic<float>* pVolume = nullptr;
+    struct SideParams
+    {
+        std::atomic<float>* freq = nullptr;
+        std::atomic<float>* rangeHi = nullptr;
+        std::atomic<float>* sine = nullptr;
+        std::atomic<float>* lpf = nullptr;
+        std::atomic<float>* mix = nullptr;
+        std::atomic<float>* volume = nullptr;
+    };
+    SideParams sides[2];
     std::atomic<float>* pExp = nullptr;
     std::atomic<float>* pExpDest = nullptr;
+    std::atomic<float>* pLink = nullptr;
+    std::atomic<float>* pSync = nullptr;
+    std::atomic<float>* pPhase = nullptr;
     juce::AudioParameterBool* bypassParam = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RandyGoatProcessor)
