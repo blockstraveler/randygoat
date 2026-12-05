@@ -25,19 +25,28 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
-      - name: Collect and sign plug-ins
+      - name: Collect and sign plug-ins (Developer ID)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           ART=build/RandyGoat_artefacts/Release
           mkdir -p dist
           cp -R "$ART/AU/RandyGoat Ring Mod.component" dist/
           cp -R "$ART/VST3/RandyGoat Ring Mod.vst3" dist/
           cp -R "$ART/Standalone/RandyGoat Ring Mod.app" dist/
-          # Ad-hoc signature: enough for a local install (see README).
           for b in dist/*.component dist/*.vst3 dist/*.app; do
-            codesign --force --deep --sign - "$b"
+            bash scripts/ci-codesign.sh "$b"
           done
           cp scripts/install-mac.sh dist/
           lipo -info "dist/RandyGoat Ring Mod.vst3/Contents/MacOS/RandyGoat Ring Mod"
+
+      - name: Notarize + staple (Developer ID)
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash scripts/ci-notarize.sh
 
       - name: Validate the Audio Unit (auval)
         run: |
@@ -100,4 +109,4 @@ jobs:
             --title "RandyGoat Ring Mod - macOS (latest build)" \
             --notes "Universal (Apple Silicon + Intel) AU, VST3 and Standalone, built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Passed the DSP and plug-in tests, auval and pluginval.
 
-          Install: unzip RandyGoat-macOS-universal.zip and run \`bash install-mac.sh\` (copies the plug-ins to ~/Library/Audio/Plug-Ins and clears the download quarantine). The builds are ad-hoc signed, not notarised."
+          Install: unzip RandyGoat-macOS-universal.zip and run \`bash install-mac.sh\` (copies the plug-ins to ~/Library/Audio/Plug-Ins and clears the download quarantine). The plug-ins are signed with a Developer ID certificate and notarised by Apple."
