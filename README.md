@@ -32,7 +32,47 @@ LINK and LOCK are independent. LINK + LOCK + PHASE gives one set of knobs with a
 | **SQ / SI** | Square or sine wave into the multiplier. |
 | **LO / HI** | LO: 0.5 – 45 Hz (tremolo, chop). HI: 18 Hz – 2.4 kHz (bells, tuned intervals). |
 | **Footswitch** | True bypass of both sides: when bypassed, the output is the input sample for sample. |
-| **CV / EXP** | Stands in for the CV jack's expression pedal, and drives both sides. Heel = the knob's setting, toe = the top of its range. **Target** picks what it sweeps (FREQ by default, as with the pedal's default micro-switch setting; or LPF, or both). Automate it from your DAW the way you'd rock a pedal. |
+| **CV jack** | See below. |
+
+## CV jack and switch program
+
+This follows the pedal's Programmer's Reference Manual. The CV jack's **tip** and **ring** reach the circuit through six micro-switches: **1–3** connect the tip to CVO, CVF or OSC, and **4–6** connect the ring to CVO, CVF or REF.
+
+- **CVO / CVF** are the oscillator and filter frequency inputs. Their voltage is added to the FREQ or LPF knob: with the knob at minimum, 0–5 V sweeps the whole range. Inputs tolerate −10 V to +10 V.
+- **OSC** is the oscillator's output, and also the multiplier's carrier input. Its output impedance is high, so anything driving that net replaces the oscillator: an external carrier, or REF. With REF on it, the carrier is a steady +5 V and the pedal becomes a plain variable low-pass filter. The readout then shows **EXT CARRIER** or **LPF ONLY**.
+- **REF** is +5 V, which powers an expression pedal plugged into the jack.
+
+Any combination of switches works the way the circuit would, including ones the manual doesn't list. For example, OSC and CVO on the tip at once make the oscillator modulate its own frequency.
+
+**CV JACK** sets what is plugged in:
+
+| Choice | Meaning |
+|---|---|
+| Nothing | The tip and ring carry only what the pedal puts on them (e.g. OSC out). |
+| Exp pedal | Ring = top of the pot, tip = wiper. Needs switch 6 (REF) on the ring. The **EXP PEDAL** slider is its position, so automate it like a treadle. |
+| CV: tip + ring / CV: ring / CV: tip | CV comes in on the **sidechain**: left = tip, right = ring (a mono sidechain feeds both); 1.0 = 5 V. A conductor without CV stays free, for example to send OSC out on the tip while CV comes in on the ring. |
+| Tip-ring jumper | A plug with tip and ring shorted together, e.g. to put REF onto OSC. |
+
+**CV Out** is an optional second output bus (off by default): left = tip, right = ring, at 1.0 = 5 V. With switch 3 on, this is the oscillator's output, which turns the plugin into a stand-alone VCO. Enable the bus in hosts that support extra effect outputs (most VST3 hosts; Logic doesn't offer extra outputs on audio effects).
+
+**PROGRAM** sets the switches and the CV JACK in one step:
+
+| Program | Switches | Jack |
+|---|---|---|
+| Exp pedal → osc (default) | 1, 6 | Exp pedal |
+| Exp pedal → LPF | 2, 6 | Exp pedal |
+| Exp pedal → osc + LPF | 1, 2, 6 | Exp pedal |
+| CV tip → osc, ring → LPF | 1, 5 | CV: tip + ring |
+| Tip = osc out, ring → osc (VCO) | 3, 4 | CV: ring |
+| Tip = osc out, ring → LPF | 3, 5 | CV: ring |
+| External carrier (tip → OSC) | 3 | CV: tip |
+| Filter only (REF → OSC) | 3, 6 | Tip-ring jumper |
+| Osc self-mod (OSC → CVO) | 1, 3 | Nothing |
+| Osc sweeps LPF (OSC → CVF) | 2, 3 | Nothing |
+
+The first six are the manual's example programs. The rest come from its notes on OSC, or are combinations the circuit allows. The jack is shared by both sides: CVO and CVF reach both, a carrier forced onto OSC feeds both multipliers, and OSC out is the left oscillator.
+
+**External carrier:** to ring-modulate one track with another, choose that program, then route the other track to the plugin's sidechain.
 
 ## How it's modelled
 
@@ -47,6 +87,7 @@ IN -> JFET buffer -+--------------------------------------------+-> MIX -> VOLUM
 ```
 
 - **Input:** a discrete JFET stage (Q2). Modelled as a square-law curve with its bias off-centre: clean at normal levels, adding gentle even-harmonic compression on hot input. Coupling capacitors are modelled as high-passes.
+- **CV jack:** the switch bank is solved as a small circuit. Each group of joined nodes is a net; its voltage is the average of its strong drivers (REF, CV in, an expression pedal's wiper), else the oscillator if OSC is on it, else 0 V. CV is applied per sample at the oversampled rate, so audio-rate CV does FM.
 - **VCO:** a low-distortion sine (about −56 dB of 2nd and 3rd harmonic), with slow analogue drift of about ±5 cents. The square is a comparator on that sine, band-limited (polyBLEP) with op-amp slew. The ranges are exactly the manual's.
 - **Multiplier:** the AD633 (MP1). Small input offsets reproduce the bleedthrough the manual mentions: the dry signal and the carrier leak through at about −40 to −50 dB, so the output never sounds sterile. The output saturates near the supply.
 - **Low-pass:** two LM13700 OTAs (IC6/IC7) as a 2-pole state-variable low-pass, solved with zero-delay feedback, with the OTA's input range as a soft limit.

@@ -99,7 +99,8 @@ int main (int argc, char** argv)
         std::unique_ptr<juce::AudioProcessor> a (createPluginFilter()), b (createPluginFilter());
         setParam (*a, ParamIDs::side (ParamIDs::freq, 1), 0.123f);
         setParam (*a, ParamIDs::side (ParamIDs::rangeHi, 0), 0.0f);
-        setParam (*a, ParamIDs::expDest, 1.0f);
+        setParam (*a, ParamIDs::jack, 1.0f);           // last choice: tip-ring jumper
+        setParam (*a, ParamIDs::dip (3), 1.0f);
         setParam (*a, ParamIDs::sync, 1.0f);
         juce::MemoryBlock state;
         a->getStateInformation (state);
@@ -109,24 +110,33 @@ int main (int argc, char** argv)
                    && apvts.getRawParameterValue (ParamIDs::side (ParamIDs::freq, 0))->load() > 0.499f
                    && apvts.getRawParameterValue (ParamIDs::side (ParamIDs::rangeHi, 0))->load() < 0.5f
                    && apvts.getRawParameterValue (ParamIDs::sync)->load() > 0.5f
-                   && (int) apvts.getRawParameterValue (ParamIDs::expDest)->load() == 3,
+                   && (int) apvts.getRawParameterValue (ParamIDs::jack)->load() == 5
+                   && apvts.getRawParameterValue (ParamIDs::dip (3))->load() > 0.5f
+                   && apvts.getRawParameterValue (ParamIDs::dip (6))->load() > 0.5f,
                "state save / restore round trip");
     }
 
     // Bus layouts.
     {
         std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
-        juce::AudioProcessor::BusesLayout mono, stereo, monoToStereo, stereoToMono;
-        mono.inputBuses.add (juce::AudioChannelSet::mono());           mono.outputBuses.add (juce::AudioChannelSet::mono());
-        stereo.inputBuses.add (juce::AudioChannelSet::stereo());       stereo.outputBuses.add (juce::AudioChannelSet::stereo());
-        monoToStereo.inputBuses.add (juce::AudioChannelSet::mono());   monoToStereo.outputBuses.add (juce::AudioChannelSet::stereo());
-        stereoToMono.inputBuses.add (juce::AudioChannelSet::stereo()); stereoToMono.outputBuses.add (juce::AudioChannelSet::mono());
+        // Main buses as given; the CV in / CV out buses disabled.
+        const auto make = [] (juce::AudioChannelSet in, juce::AudioChannelSet out)
+        {
+            juce::AudioProcessor::BusesLayout l;
+            l.inputBuses.add (in);   l.inputBuses.add (juce::AudioChannelSet::disabled());
+            l.outputBuses.add (out); l.outputBuses.add (juce::AudioChannelSet::disabled());
+            return l;
+        };
+        const auto mono         = make (juce::AudioChannelSet::mono(),   juce::AudioChannelSet::mono());
+        const auto stereo       = make (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::stereo());
+        const auto monoToStereo = make (juce::AudioChannelSet::mono(),   juce::AudioChannelSet::stereo());
+        const auto stereoToMono = make (juce::AudioChannelSet::stereo(), juce::AudioChannelSet::mono());
         check (p->checkBusesLayoutSupported (mono) && p->checkBusesLayoutSupported (stereo)
                    && p->checkBusesLayoutSupported (monoToStereo) && ! p->checkBusesLayoutSupported (stereoToMono),
                "layouts: mono, stereo, mono -> stereo");
 
         // Mono instance actually processes.
-        p->setBusesLayout (mono);
+        check (p->setBusesLayout (mono), "mono layout accepted");
         p->prepareToPlay (44100.0, 128);
         juce::AudioBuffer<float> buf (1, 128);
         juce::MidiBuffer midi;
@@ -147,8 +157,10 @@ int main (int argc, char** argv)
         std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
         juce::AudioProcessor::BusesLayout monoToStereo;
         monoToStereo.inputBuses.add (juce::AudioChannelSet::mono());
+        monoToStereo.inputBuses.add (juce::AudioChannelSet::disabled());
         monoToStereo.outputBuses.add (juce::AudioChannelSet::stereo());
-        p->setBusesLayout (monoToStereo);
+        monoToStereo.outputBuses.add (juce::AudioChannelSet::disabled());
+        check (p->setBusesLayout (monoToStereo), "mono -> stereo layout accepted");
         p->prepareToPlay (fs, 256);
         setParam (*p, ParamIDs::side (ParamIDs::mix, 1), 0.0f);   // right fully dry, left fully wet
 
@@ -172,6 +184,51 @@ int main (int argc, char** argv)
         }
         check (errDry < 0.01, "mono -> stereo: right side (dry) carries the mono input (max err)", errDry);
         check (wetRms > 0.0, "  ...while left is processed separately", wetRms);
+    }
+
+
+    // CV jack through real buses: sidechain in (tip/ring), CV Out bus.
+    {
+        const double fs = 48000.0;
+        std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
+        juce::AudioProcessor::BusesLayout layout;
+        layout.inputBuses.add (juce::AudioChannelSet::stereo());   // main
+        layout.inputBuses.add (juce::AudioChannelSet::stereo());   // CV in
+        layout.outputBuses.add (juce::AudioChannelSet::stereo());  // main
+        layout.outputBuses.add (juce::AudioChannelSet::stereo());  // CV out
+        check (p->setBusesLayout (layout), "layout with sidechain CV in and CV Out bus accepted");
+        p->prepareToPlay (fs, 256);
+
+        // "Tip = OSC out, ring CV -> oscillator": 3 + 4, CV on the ring only.
+        for (int i = 1; i <= 6; ++i) setParam (*p, ParamIDs::dip (i), (i == 3 || i == 4) ? 1.0f : 0.0f);
+        setParam (*p, ParamIDs::jack, 3.0f / 5.0f);
+        setParam (*p, ParamIDs::side (ParamIDs::freq, 0), 0.0f);   // 18 Hz at the knob; the ring CV sets the rest
+
+        juce::AudioBuffer<float> buf (4, 256);
+        juce::MidiBuffer midi;
+        std::vector<float> tip;
+        float ringOutMax = 0.0f;
+        for (int k = 0; k < 400; ++k)
+        {
+            buf.clear();
+            for (int i = 0; i < 256; ++i)
+            {
+                buf.setSample (0, i, 0.1f * std::sin ((float) (juce::MathConstants<double>::twoPi * 440.0 * (k * 256 + i) / fs)));
+                buf.setSample (1, i, buf.getSample (0, i));
+                buf.setSample (3, i, 0.5f);   // sidechain right = ring: 2.5 V
+            }
+            p->processBlock (buf, midi);
+            if (k >= 100)
+                for (int i = 0; i < 256; ++i) tip.push_back (buf.getSample (2, i));   // CV out left = tip
+            ringOutMax = juce::jmax (ringOutMax, std::abs (buf.getSample (3, 128)));
+        }
+        // Count zero crossings of the tip output: the oscillator at knob 0 + 2.5 V = mid sweep (~208 Hz).
+        int crossings = 0;
+        for (size_t i = 1; i < tip.size(); ++i)
+            if ((tip[i - 1] < 0.0f) != (tip[i] < 0.0f)) ++crossings;
+        const double hz = crossings / 2.0 / ((double) tip.size() / fs);
+        check (hz > 190.0 && hz < 225.0, "CV Out tip = oscillator, ring CV (sidechain R) sets it (Hz)", hz);
+        check (std::abs (ringOutMax - 0.5f) < 0.02f, "CV Out ring reads back the ring CV", ringOutMax);
     }
 
     // Editor render.

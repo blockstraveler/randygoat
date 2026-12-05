@@ -57,8 +57,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout RandyGoatProcessor::createLa
                                                    .withLabel ("deg")));
 
     layout.add (dial (ParamIDs::exp, "Expression", 0.0f, formatDial));
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::expDest, 1 }, "Expression Target",
-                                                         StringArray { "Off", "Freq", "LPF", "Freq + LPF" }, 1));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::jack, 1 }, "CV Jack",
+                    StringArray { "Nothing plugged in", "Expression pedal", "CV in: tip + ring", "CV in: ring (tip free)",
+                                  "CV in: tip (ring free)", "Tip-ring jumper" }, 1));
+
+    // The micro-switches: 1-3 connect the tip, 4-6 the ring. Default: 1 and 6 (expression pedal -> oscillator).
+    const char* dipNames[] = { "Switch 1: Tip-CVO", "Switch 2: Tip-CVF", "Switch 3: Tip-OSC",
+                               "Switch 4: Ring-CVO", "Switch 5: Ring-CVF", "Switch 6: Ring-REF" };
+    auto dips = std::make_unique<AudioProcessorParameterGroup> ("switches", "Switch program", " | ");
+    for (int i = 0; i < rg::numDips; ++i)
+        dips->addChild (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::dip (i + 1), 1 }, dipNames[i], i == 0 || i == 5,
+                            AudioParameterBoolAttributes().withStringFromValueFunction ([] (bool b, int) { return b ? "On" : "Off"; })));
+    layout.add (std::move (dips));
 
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::bypass, 1 }, "Bypass", false));
     return layout;
@@ -67,7 +77,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout RandyGoatProcessor::createLa
 RandyGoatProcessor::RandyGoatProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+                          .withInput  ("CV In (sidechain)", juce::AudioChannelSet::stereo(), true)   // L = tip, R = ring
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("CV Out", juce::AudioChannelSet::stereo(), false)),            // L = tip, R = ring
       apvts (*this, nullptr, "RandyGoat", createLayout())
 {
     for (int ch = 0; ch < 2; ++ch)
@@ -81,7 +93,9 @@ RandyGoatProcessor::RandyGoatProcessor()
         sp.volume  = apvts.getRawParameterValue (ParamIDs::side (ParamIDs::volume, ch));
     }
     pExp     = apvts.getRawParameterValue (ParamIDs::exp);
-    pExpDest = apvts.getRawParameterValue (ParamIDs::expDest);
+    pJack    = apvts.getRawParameterValue (ParamIDs::jack);
+    for (int i = 0; i < rg::numDips; ++i)
+        pDip[i] = apvts.getRawParameterValue (ParamIDs::dip (i + 1));
     pLink    = apvts.getRawParameterValue (ParamIDs::link);
     pSync    = apvts.getRawParameterValue (ParamIDs::sync);
     pPhase   = apvts.getRawParameterValue (ParamIDs::phase);
@@ -91,17 +105,27 @@ RandyGoatProcessor::RandyGoatProcessor()
 
 bool RandyGoatProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    // Mono -> mono (left side only), mono -> stereo (one input into both sides), stereo -> stereo.
+    // Main: mono -> mono (left side only), mono -> stereo (one input into both sides), stereo -> stereo.
     const auto in  = layouts.getMainInputChannelSet();
     const auto out = layouts.getMainOutputChannelSet();
-    if (out == juce::AudioChannelSet::stereo())
-        return in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono();
-    return out == juce::AudioChannelSet::mono() && in == juce::AudioChannelSet::mono();
+    const bool mainOk = out == juce::AudioChannelSet::stereo()
+                            ? (in == juce::AudioChannelSet::stereo() || in == juce::AudioChannelSet::mono())
+                            : (out == juce::AudioChannelSet::mono() && in == juce::AudioChannelSet::mono());
+    if (! mainOk)
+        return false;
+
+    // CV in / CV out: off, mono (tip only) or stereo (tip, ring).
+    const auto cvOk = [] (const juce::AudioChannelSet& set)
+    {
+        return set.isDisabled() || set == juce::AudioChannelSet::mono() || set == juce::AudioChannelSet::stereo();
+    };
+    return (layouts.inputBuses.size() < 2 || cvOk (layouts.getChannelSet (true, 1)))
+        && (layouts.outputBuses.size() < 2 || cvOk (layouts.getChannelSet (false, 1)));
 }
 
 void RandyGoatProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    const auto numChannels = static_cast<size_t> (juce::jmax (1, getTotalNumOutputChannels()));
+    const auto numChannels = static_cast<size_t> (juce::jlimit (1, 2, getMainBusNumOutputChannels()));
 
     // Run the analogue model at >= 176 kHz: the multiplier makes sum frequencies,
     // the square carrier has edges, and the saturating stages add harmonics.
@@ -109,6 +133,13 @@ void RandyGoatProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     oversampling = std::make_unique<juce::dsp::Oversampling<float>> (
         numChannels, factorLog2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true);
     oversampling->initProcessing (static_cast<size_t> (samplesPerBlock));
+
+    // The CV jack runs at the same rate and with the same filters, so CV lines up with audio.
+    cvOversampling = std::make_unique<juce::dsp::Oversampling<float>> (
+        2, factorLog2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true);
+    cvOversampling->initProcessing (static_cast<size_t> (samplesPerBlock));
+    cvBuffer.setSize (2, samplesPerBlock);
+    cvBuffer.clear();
 
     core.prepare (sampleRate * static_cast<double> (oversampling->getOversamplingFactor()), static_cast<int> (numChannels));
 
@@ -141,7 +172,9 @@ rg::Params RandyGoatProcessor::readParams() const
         c.volume  = sp.volume->load();
     }
     p.exp      = pExp->load();
-    p.expDest  = static_cast<rg::ExpDest> (juce::jlimit (0, 3, juce::roundToInt (pExpDest->load())));
+    p.jack     = static_cast<rg::JackPlug> (juce::jlimit (0, 5, juce::roundToInt (pJack->load())));
+    for (int i = 0; i < rg::numDips; ++i)
+        p.dip[i] = pDip[i]->load() >= 0.5f;
     p.link     = pLink->load() >= 0.5f;
     p.sync     = pSync->load() >= 0.5f ? rg::OscSync::lock : rg::OscSync::free;
     p.phaseDeg = pPhase->load();
@@ -153,16 +186,11 @@ void RandyGoatProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples  = buffer.getNumSamples();
-    const int numChannels = juce::jmin (buffer.getNumChannels(), getTotalNumOutputChannels(), 2);
-    for (int ch = getTotalNumInputChannels(); ch < buffer.getNumChannels(); ++ch)
-        buffer.clear (ch, 0, numSamples);
+    const int mainIn      = getMainBusNumInputChannels();
+    const int numChannels = juce::jmin (getMainBusNumOutputChannels(), 2, buffer.getNumChannels());
 
     if (numSamples == 0 || numChannels == 0 || oversampling == nullptr)
         return;
-
-    // Mono in, stereo out: the one input feeds both sides.
-    if (getTotalNumInputChannels() == 1 && numChannels == 2)
-        buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
 
     core.setParams (readParams());
     bypassFade.setTargetValue (bypassParam->get() ? 1.0f : 0.0f);
@@ -170,13 +198,65 @@ void RandyGoatProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     // Hosts may send more samples than promised in prepareToPlay: work in chunks.
     const int chunkSize = dryCopy.getNumSamples();
     for (int start = 0; start < numSamples; start += chunkSize)
-        processChunk (buffer, numChannels, start, juce::jmin (chunkSize, numSamples - start));
+    {
+        const int n = juce::jmin (chunkSize, numSamples - start);
+        juce::AudioBuffer<float> chunk (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start, n);
+
+        // Read the sidechain (CV in) before anything writes over the shared channels.
+        readSidechain (chunk, n);
+
+        // Mono in, stereo out: the one input feeds both sides.
+        if (mainIn == 1 && numChannels == 2 && buffer.getNumChannels() >= 2)
+            chunk.copyFrom (1, 0, chunk, 0, 0, n);
+
+        processChunk (chunk, numChannels, 0, n);
+        writeCvOut (chunk, n);
+    }
 
     for (int ch = 0; ch < 2; ++ch)
     {
         displayOscHz[ch].store (static_cast<float> (core.getOscHz (ch)));
         displayLpfHz[ch].store (static_cast<float> (core.getLpfHz (ch)));
     }
+    displayCarrier.store (static_cast<int> (core.getCarrierKind()));
+}
+
+void RandyGoatProcessor::readSidechain (juce::AudioBuffer<float>& buffer, int numSamples)
+{
+    // Sidechain left = tip, right = ring. A mono sidechain feeds both. Sample 1.0 = 5 V.
+    // Hosts don't always pass channels for every bus, so only read what is really there.
+    cvBuffer.clear (0, numSamples);
+    if (getBusCount (true) < 2)
+        return;
+    auto* bus = getBus (true, 1);
+    if (bus == nullptr || ! bus->isEnabled())
+        return;
+    const int first = getChannelIndexInProcessBlockBuffer (true, 1, 0);
+    const int count = juce::jmin (bus->getNumberOfChannels(), buffer.getNumChannels() - first);
+    if (count <= 0)
+        return;
+    cvBuffer.copyFrom (0, 0, buffer, first, 0, numSamples);
+    cvBuffer.copyFrom (1, 0, buffer, count > 1 ? first + 1 : first, 0, numSamples);
+}
+
+void RandyGoatProcessor::writeCvOut (juce::AudioBuffer<float>& buffer, int numSamples)
+{
+    // CV Out left = tip, right = ring (mono: tip only). Clear any other channel past the main output.
+    const int mainOut = getMainBusNumOutputChannels();
+    int cvFirst = buffer.getNumChannels(), cvCount = 0;
+    if (getBusCount (false) > 1)
+        if (auto* bus = getBus (false, 1); bus != nullptr && bus->isEnabled())
+        {
+            cvFirst = getChannelIndexInProcessBlockBuffer (false, 1, 0);
+            cvCount = juce::jlimit (0, juce::jmax (0, buffer.getNumChannels() - cvFirst), bus->getNumberOfChannels());
+        }
+
+    for (int ch = 0; ch < cvCount; ++ch)
+        buffer.copyFrom (cvFirst + ch, 0, cvBuffer, juce::jmin (ch, 1), 0, numSamples);
+
+    for (int ch = mainOut; ch < buffer.getNumChannels(); ++ch)
+        if (ch < cvFirst || ch >= cvFirst + cvCount)
+            buffer.clear (ch, 0, numSamples);
 }
 
 void RandyGoatProcessor::processChunk (juce::AudioBuffer<float>& buffer, int numChannels, int start, int numSamples)
@@ -195,14 +275,20 @@ void RandyGoatProcessor::processChunk (juce::AudioBuffer<float>& buffer, int num
 
     const bool fullyBypassed = ! bypassFade.isSmoothing() && bypassFade.getTargetValue() >= 1.0f;
 
-    // The model keeps running while bypassed so that re-engaging is seamless.
+    // The model keeps running while bypassed so that re-engaging is seamless (the
+    // CV jack and its outputs keep working too, as on the pedal).
     // It works in volts with 1.0 = 1 V, the same scale as the host's samples.
     juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), static_cast<size_t> (numChannels),
                                         static_cast<size_t> (start), static_cast<size_t> (numSamples));
-    auto osBlock = oversampling->processSamplesUp (block);
+    juce::dsp::AudioBlock<float> cvBlock (cvBuffer.getArrayOfWritePointers(), 2, 0, static_cast<size_t> (numSamples));
+
+    auto osBlock   = oversampling->processSamplesUp (block);
+    auto osCvBlock = cvOversampling->processSamplesUp (cvBlock);
     float* osPtrs[2] = { osBlock.getChannelPointer (0), numChannels > 1 ? osBlock.getChannelPointer (1) : nullptr };
-    core.process (osPtrs, numChannels, static_cast<int> (osBlock.getNumSamples()));
+    float* cvPtrs[2] = { osCvBlock.getChannelPointer (0), osCvBlock.getChannelPointer (1) };
+    core.process (osPtrs, numChannels, cvPtrs, static_cast<int> (osBlock.getNumSamples()));
     oversampling->processSamplesDown (block);
+    cvOversampling->processSamplesDown (cvBlock);
 
     if (fullyBypassed)
     {
